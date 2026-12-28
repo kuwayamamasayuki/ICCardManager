@@ -47,7 +47,7 @@
     <PackageReference Include="Moq" Version="4.21.0" />
 
     <!-- GitHub Actions のワークフローを構文木として読む（CiWorkflowConventionTests。Issue #2271） -->
-    <PackageReference Include="YamlDotNet" Version="16.3.0" />
+    <PackageReference Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
 
   <ItemGroup>
