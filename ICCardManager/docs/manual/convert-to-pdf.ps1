@@ -49,8 +49,7 @@ Write-Host ""
 $FontSubstitutes = [ordered]@{
     "游明朝" = "Yu Gothic"; "Yu Mincho" = "Yu Gothic"
     "游ゴシック Light" = "Yu Gothic"; "Yu Gothic Light" = "Yu Gothic"
-    "ＭＳ 明朝" = "Yu Gothic"; "MS Mincho" = "Yu Gothic"
-    "ＭＳ ゴシック" = "Yu Gothic"; "MS Gothic" = "Yu Gothic"
+    "ＭＳ 明朝" = "MS Gothic"; "MS Mincho" = "MS Gothic"  # 行送りが同じもの。広がると概要版が 2 ページに収まらない
     "Aptos" = "Segoe UI"; "Aptos Display" = "Segoe UI"
 }
 

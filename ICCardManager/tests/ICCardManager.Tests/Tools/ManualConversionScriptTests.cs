@@ -532,7 +532,7 @@ namespace ICCardManager.Tests.Tools
             result.ExitCode.Should().Be(0, result.StdOut + result.StdErr);
             var pairs = System.Xml.Linq.XDocument.Load(Path.Combine(_tempDir, "used.xcu")).Descendants("node")
                 .Select(n => string.Join("→", n.Elements("prop").Take(2).Select(p => p.Value))).ToList();
-            pairs.Should().Contain(new[] { "游明朝→Yu Gothic", "ＭＳ 明朝→Yu Gothic", "Aptos→Segoe UI" },
+            pairs.Should().Contain(new[] { "游明朝→Yu Gothic", "ＭＳ 明朝→MS Gothic", "Aptos→Segoe UI" },
                 "ひな形が指定するフォントは CI の Windows に無く、置き換えないと中国語・韓国語のフォントで代用される");
             Directory.Exists(File.ReadAllText(Path.Combine(_tempDir, "profile.txt")).Trim()).Should().BeFalse("一時プロファイルを残さない");
         }
