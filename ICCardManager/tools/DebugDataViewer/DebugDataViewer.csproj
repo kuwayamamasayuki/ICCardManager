@@ -41,11 +41,11 @@
     <PackageReference Include="System.Data.SQLite.Core" Version="1.0.119" />
 
     <!-- DI Container (netstandard2.0対応、.NET Framework 4.8で動作) -->
-    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="8.0.1" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="11.0.1" />
 
     <!-- Logging (netstandard2.0対応、.NET Framework 4.8で動作) -->
-    <PackageReference Include="Microsoft.Extensions.Logging" Version="8.0.1" />
-    <PackageReference Include="Microsoft.Extensions.Logging.Debug" Version="8.0.1" />
+    <PackageReference Include="Microsoft.Extensions.Logging" Version="11.0.1" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Debug" Version="11.0.1" />
 
     <!-- MVVM Toolkit -->
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
