@@ -122,23 +122,6 @@ namespace ICCardManager.Tests.Tools
             result.StdErr.Should().Contain("SHA-256 を求めるファイルが見つかりません");
         }
 
-        // ── 来歴の証明の確認（Issue #2506）─────────────────────────────────
-
-        [Theory]
-        [InlineData("{\"attestations\":[{\"repository_id\":1}]}", true)]
-        [InlineData("{\"attestations\":[]}", false)]
-        [InlineData("{\"attestations\":null}", false)]
-        [InlineData("{\"message\":\"Not Found\"}", false)]
-        [InlineData("not json", false)]
-        [InlineData("", false)]
-        public void 証明の確認_1件以上あるときだけ真にする(string apiJson, bool expected)
-        {
-            var result = RunWithChecksums("Test-AttestationExists -ApiJson " + Q(apiJson));
-
-            result.ExitCode.Should().Be(0, result.StdErr);
-            result.StdOut.Trim().Should().Be(expected ? "True" : "False");
-        }
-
         // ── SHA256SUMS.txt の読み書き ─────────────────────────────────
 
         [Fact]

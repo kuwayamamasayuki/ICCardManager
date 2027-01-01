@@ -152,14 +152,6 @@ function Get-ReleaseAssetProblems {
     return , $problems.ToArray()
 }
 
-# 来歴の証明を返す API（repos/<所有者>/<リポジトリ>/attestations/sha256:<ハッシュ>）の出力に、証明が 1 件以上あるか（Issue #2506）
-function Test-AttestationExists {
-    param([AllowNull()][AllowEmptyString()][string]$ApiJson)
-    if ([string]::IsNullOrWhiteSpace($ApiJson)) { return $false }
-    try { $response = $ApiJson | ConvertFrom-Json } catch { return $false }
-    return @($response.attestations | Where-Object { $null -ne $_ }).Count -gt 0
-}
-
 # `gh release view --json isDraft` などの出力から、Release の状態を返す: draft（下書き）／published（公開済み）／unknown（読めない）
 function Get-ReleaseState {
     param([AllowNull()][AllowEmptyString()][string]$ViewJson)

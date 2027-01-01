@@ -25,6 +25,8 @@ namespace ICCardManager.Tests.Tools
 
         private readonly string _root = Path.Combine(Path.GetTempPath(), "publish-release-" + Guid.NewGuid().ToString("N"));
 
+        private const string TagCommit = "0123456789abcdef0123456789abcdef01234567";
+
         private string LogPath => Path.Combine(_root, "calls.log");
 
         public PublishReleaseScriptTests()
@@ -82,13 +84,35 @@ namespace ICCardManager.Tests.Tools
             var result = Run("$global:Immutable = $false");
 
             result.ExitCode.Should().Be(0, result.StdOut + result.StdErr);
+            result.StdOut.Should().Contain("版を上げて出し直してください");
+        }
+
+        [Theory]
+        [InlineData("$global:ImmutableSetting = $false")]
+        [InlineData("$global:ImmutableSetting = $null")] // API の失敗
+        public void 変更できなくする設定を確かめられなければ公開しない(string setup)
+        {
+            var result = Run(setup);
+
+            result.ExitCode.Should().Be(1);
             result.StdOut.Should().Contain("Enable release immutability");
+            Mutations().Should().NotContain(m => m.Contains("--draft=false"));
+        }
+
+        [Fact]
+        public void 公開の応答だけが失われても_公開できていれば成功とする()
+        {
+            var result = Run("$global:PublishResponseLost = $true");
+
+            result.ExitCode.Should().Be(0, result.StdOut + result.StdErr);
+            result.StdOut.Should().Contain("以後、成果物とタグは変更できません").And.NotContain("まだ下書き");
         }
 
         [Theory]
         [InlineData("$global:CorruptDigestOf = 'ICCardManager-v9.8.7.zip'", "ICCardManager-v9.8.7.zip: SHA-256 が一致しません")]
         [InlineData("$global:CorruptDigestOf = 'ICCardManager_Setup_9.8.7.exe'", "ICCardManager_Setup_9.8.7.exe: SHA-256 が一致しません")]
         [InlineData("$global:CorruptDigestOf = 'SHA256SUMS.txt'", "SHA256SUMS.txt: SHA-256 が一致しません")]
+        [InlineData("$global:UnfinishedAsset = 'ICCardManager_Setup_9.8.7.exe'", "ICCardManager_Setup_9.8.7.exe: アップロードが完了していません")]
         [InlineData("$global:HiddenAsset = 'ICCardManager_Setup_9.8.7.exe'", "ICCardManager_Setup_9.8.7.exe: 添付されていません")]
         [InlineData("[System.IO.File]::WriteAllText((Join-Path $Assets 'extra.txt'), 'x')", "extra.txt: チェックサムに載っていないファイルが添付されています")]
         [InlineData("$global:ApiFails = $true", "Release の情報を読めませんでした")]
@@ -105,13 +129,57 @@ namespace ICCardManager.Tests.Tools
         [InlineData("ICCardManager-v9.8.7.zip")]
         [InlineData("ICCardManager_Setup_9.8.7.exe")]
         [InlineData("SHA256SUMS.txt")]
-        public void 来歴の証明が無いファイルがあれば公開しない(string fileName)
+        public void 来歴の証明を検証できないファイルがあれば公開しない(string fileName)
         {
             var result = Run("$global:NotAttested = '" + fileName + "'");
 
             result.ExitCode.Should().Be(1);
-            result.StdOut.Should().Contain(fileName + " の来歴の証明が見つからないため、公開しません");
+            result.StdOut.Should().Contain(fileName + " の来歴の証明を検証できないため、公開しません");
             Mutations().Should().NotContain(m => m.Contains("--draft=false"));
+        }
+
+        [Fact]
+        public void 来歴の証明は_このタグのコミットからrelease_ymlが作ったことまで検証する()
+        {
+            var result = Run();
+
+            result.ExitCode.Should().Be(0, result.StdOut + result.StdErr);
+            var verifications = Calls().Where(c => c.StartsWith("gh attestation verify ") && !c.EndsWith("--help")).ToList();
+            verifications.Should().HaveCount(3, "ZIP・インストーラー・SHA256SUMS.txt");
+            verifications.Should().OnlyContain(c => c.EndsWith(
+                " --repo owner/repo --signer-workflow owner/repo/.github/workflows/release.yml" +
+                " --source-ref refs/tags/v9.8.7 --source-digest " + TagCommit + " --deny-self-hosted-runners"));
+        }
+
+        [Fact]
+        public void 取得したファイルがSHA256と違えば公開しない()
+        {
+            var result = Run("$global:CorruptDownloadOf = 'ICCardManager_Setup_9.8.7.exe'");
+
+            result.ExitCode.Should().Be(1);
+            result.StdOut.Should().Contain("取得した ICCardManager_Setup_9.8.7.exe が SHA-256 と一致しない");
+            Mutations().Should().NotContain(m => m.Contains("--draft=false"));
+        }
+
+        [Fact]
+        public void タグのコミットが分からなければ公開しない()
+        {
+            var result = Run("$global:TagMissing = $true");
+
+            result.ExitCode.Should().Be(1);
+            result.StdOut.Should().Contain("git fetch origin tag v9.8.7");
+            Mutations().Should().NotContain(m => m.Contains("--draft=false"));
+        }
+
+        [Fact]
+        public void 来歴の証明を検証できない古いghならタグを打つ前に止まる()
+        {
+            var result = Run("$global:OldGh = $true", arguments: string.Empty);
+
+            result.ExitCode.Should().Be(1);
+            result.StdOut.Should().Contain("gh が古いため").And.Contain("https://cli.github.com/");
+            Mutations().Should().BeEmpty();
+            Calls().Should().NotContain(c => c.Contains(" tag v"));
         }
 
         [Fact]
@@ -140,6 +208,7 @@ namespace ICCardManager.Tests.Tools
             var result = Run("$global:DropBody = $true");
 
             result.ExitCode.Should().Be(1);
+            result.StdOut.Should().Contain("リリースノートが正しく設定されていません");
             Mutations().Should().NotContain(m => m.Contains("--draft=false"));
         }
 
@@ -200,6 +269,8 @@ Write-Sha256SumsFile -Path (Join-Path $Assets 'SHA256SUMS.txt') -Lines @(""ICCar
 $global:Draft = $true; $global:Immutable = $true; $global:CorruptDigestOf = ''; $global:HiddenAsset = ''
 $global:ApiFails = $false; $global:DropBody = $false; $global:PublishIgnored = $false; $global:PublishedWhileWaiting = $false
 $global:Body = ''; $global:ReleaseMissingAtFirst = $false; $global:NotAttested = ''; $global:UploadingAsset = ''
+$global:CorruptDownloadOf = ''; $global:TagMissing = $false; $global:OldGh = $false
+$global:ImmutableSetting = $true; $global:PublishResponseLost = $false; $global:UnfinishedAsset = ''
 
 function Write-Call([string]$Text) { [System.IO.File]::AppendAllText($Log, ""$Text`n"", (New-Object System.Text.UTF8Encoding($false))) }
 
@@ -208,6 +279,10 @@ function git {
     Write-Call ""git $line""
     $global:LASTEXITCODE = 0
     if ($line -like '*rev-parse --abbrev-ref HEAD') { return 'main' }
+    if ($line -like '*rev-parse --verify --quiet refs/tags/v9.8.7^{commit}') {
+        if ($global:TagMissing) { $global:LASTEXITCODE = 1; return }
+        return '" + TagCommit + @"'
+    }
 }
 
 function gh {
@@ -226,27 +301,40 @@ function gh {
     if ($line -eq ""release view $Tag --json body"") { return (& $json @{ body = $global:Body }) }
     if ($line -eq ""release view $Tag --json uploadUrl -q .uploadUrl"") { return 'https://uploads.example.invalid/repos/owner/repo/releases/123/assets{?name,label}' }
     if ($line -eq 'repo view --json url -q .url') { return 'https://example.invalid/owner/repo' }
-    if ($line -like ""release download $Tag --pattern SHA256SUMS.txt --dir * --clobber"") {
-        Copy-Item (Join-Path $Assets 'SHA256SUMS.txt') $args[6]; return
+    if ($line -like ""release download $Tag --dir * --clobber"") {
+        Copy-Item (Join-Path $Assets '*') $args[4]
+        if ($global:CorruptDownloadOf) { [System.IO.File]::WriteAllText((Join-Path $args[4] $global:CorruptDownloadOf), 'x') }
+        return
     }
     if ($args[1] -eq 'edit' -and $args[3] -eq '--notes-file' -and $args.Count -eq 5) {
         if (-not $global:DropBody) { $global:Body = [System.IO.File]::ReadAllText($args[4]) }
         return
     }
-    if ($line -eq ""release edit $Tag --draft=false"") { if (-not $global:PublishIgnored) { $global:Draft = $false }; return }
+    if ($line -eq ""release edit $Tag --draft=false"") {
+        if (-not $global:PublishIgnored) { $global:Draft = $false }
+        if ($global:PublishResponseLost) { $global:LASTEXITCODE = 1 }
+        return
+    }
+    if ($line -eq 'api repos/owner/repo/immutable-releases') {
+        if ($null -eq $global:ImmutableSetting) { $global:LASTEXITCODE = 1; return }
+        return (& $json @{ enabled = $global:ImmutableSetting })
+    }
     if ($line -eq 'api repos/owner/repo/releases/123') {
         if ($global:ApiFails) { $global:LASTEXITCODE = 1; return }
         $list = @(Get-ChildItem $Assets | Where-Object { $_.Name -ne $global:HiddenAsset } | ForEach-Object {
             $digest = 'sha256:' + (Get-Sha256Hex -Path $_.FullName)
             if ($_.Name -eq $global:CorruptDigestOf) { $digest = 'sha256:' + ('0' * 64) }
-            @{ name = $_.Name; state = 'uploaded'; digest = $digest }
+            @{ name = $_.Name; state = $(if ($_.Name -eq $global:UnfinishedAsset) { 'open' } else { 'uploaded' }); digest = $digest }
         })
         return (& $json @{ draft = $global:Draft; immutable = ($global:Immutable -and -not $global:Draft); assets = $list })
     }
-    if ($line -like 'api repos/owner/repo/attestations/sha256:*') {
-        $file = Get-ChildItem $Assets | Where-Object { $line.EndsWith((Get-Sha256Hex -Path $_.FullName)) }
-        if ($null -eq $file -or $file.Name -eq $global:NotAttested) { $global:LASTEXITCODE = 1; return '{""message"":""Not Found""}' }
-        return '{""attestations"":[{""repository_id"":1}]}'
+    if ($line -eq 'attestation verify --help') {
+        if ($global:OldGh) { $global:LASTEXITCODE = 1; return 'unknown command' }
+        return '      --source-digest string'
+    }
+    if ($line -like 'attestation verify *') {
+        if ((Split-Path -Leaf $args[2]) -eq $global:NotAttested) { $global:LASTEXITCODE = 1 }
+        return
     }
     Write-Call ""UNKNOWN $line""
     $global:LASTEXITCODE = 1

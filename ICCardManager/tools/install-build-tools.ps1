@@ -5,9 +5,11 @@
 # release.yml がインストーラーを作る前に呼ぶ。ランナーに入っている版は予告なく変わり、ダウンロード元のファイルは差し替えられ得るため、
 # URL の版と SHA-256 を下の表に固定し、一致しないファイルは実行も展開もしない。
 #
-# 版を上げるとき: 公式の配布元に載っている SHA-256 を書き写す（手元で計算した値を「正しい値」にしない）。
+# 版を上げるとき: 公式の配布元が示す値で確かめてから SHA-256 を書く（ダウンロードして計算しただけの値を「正しい値」にしない）。
 #   Inno Setup・pandoc: GitHub の Release の digest（gh api repos/<所有者>/<リポジトリ>/releases/tags/<タグ>）
-#   LibreOffice: download.documentfoundation.org の <ファイル名>.sha256。URL は古い版も残る downloadarchive を使う
+#   LibreOffice: URL は古い版も残る downloadarchive を使う。download.documentfoundation.org の同じ版とは別のファイルで、
+#     .sha256 も無いので、<ファイル名>.asc を gpg --verify で検証してから（署名鍵 C2839ECAD9408FBE9531C3E9F434A1EFAFEEAEA3、
+#     LibreOffice Build Team）、そのファイルの SHA-256 を書く
 #
 # 本ファイルは日本語を含むため BOM 付き UTF-8 で保存する（Windows PowerShell 5.1 でも読めるようにする）。
 
@@ -32,9 +34,9 @@ $BuildTools = @(
     },
     @{
         Name = "LibreOffice"
-        Version = "26.2.7"
+        Version = "26.2.7.2"
         Url = "https://downloadarchive.documentfoundation.org/libreoffice/old/26.2.7.2/win/x86_64/LibreOffice_26.2.7.2_Win_x86-64.msi"
-        Sha256 = "480fecf759fc6393bd614fbf43753eb95a8198fc1a065d41b727e3b664cd1e59"
+        Sha256 = "4dc72c6d99b2f7c28a320eb7995e5f2b400ac1468ea9ff6f52592c3ac093e647"
     }
 )
 

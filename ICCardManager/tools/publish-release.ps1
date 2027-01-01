@@ -130,6 +130,15 @@ if ($script:UseWslGh) {
     Write-Success "git / gh コマンド確認済み"
 }
 
+# 公開の前に来歴の証明を検証する（Issue #2506）。古い gh にはこの機能が無いので、タグを打つ前に確かめる
+$attestationHelp = (Invoke-Gh attestation verify --help 2>$null) -join "`n"
+if ($LASTEXITCODE -ne 0 -or $attestationHelp -notmatch '--source-digest') {
+    Write-Fail "gh が古いため、配布物の来歴の証明を検証できません"
+    Write-Host "  GitHub CLI を最新版に更新してから、もう一度実行してください（https://cli.github.com/。Ubuntu 標準のパッケージは古いので、公式の配布元から入れます）" -ForegroundColor Yellow
+    exit 1
+}
+Write-Success "gh で来歴の証明を検証できることを確認済み"
+
 # 既に公開した版ではないか（タグを打つ前に確かめる）。まだ Release が無ければ gh が失敗するので、そのまま進む
 $stateJson = Invoke-Gh release view $TagName --json isDraft 2>$null
 if ($LASTEXITCODE -eq 0 -and (Get-ReleaseState -ViewJson ($stateJson -join "`n")) -eq "published") {
@@ -280,15 +289,16 @@ if (-not $assetReady) {
     exit 1
 }
 
-# 配布物の SHA-256（Issue #2268）。release.yml が添付した SHA256SUMS.txt を取得し、Release 本文と、公開前の照合に使う
-$checksumsDir = Join-Path $ProjectRoot "installer\output\checksums-${Version}"
-$null = New-Item -ItemType Directory -Force -Path $checksumsDir
-$checksumsFile = Join-Path $checksumsDir $Sha256SumsFileName
-Remove-Item -LiteralPath $checksumsFile -ErrorAction SilentlyContinue
-Invoke-Gh release download $TagName --pattern $Sha256SumsFileName --dir (ConvertTo-WslPath $checksumsDir) --clobber
+# release.yml が添付したファイルをすべて取得する。SHA256SUMS.txt は Release 本文と公開前の照合に（Issue #2268）、
+# 配布物は来歴の証明の検証に使う
+$downloadDir = Join-Path $ProjectRoot "installer\output\release-${Version}"
+if (Test-Path -LiteralPath $downloadDir) { Remove-Item -LiteralPath $downloadDir -Recurse -Force }
+$null = New-Item -ItemType Directory -Force -Path $downloadDir
+$checksumsFile = Join-Path $downloadDir $Sha256SumsFileName
+Invoke-Gh release download $TagName --dir (ConvertTo-WslPath $downloadDir) --clobber
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $checksumsFile)) {
-    Write-Fail "Release ${TagName} から ${Sha256SumsFileName} を取得できませんでした（gh release download）"
-    Write-Host "  release.yml の実行結果で ${Sha256SumsFileName} が添付されたかを確かめ、-SkipTag を付けて再実行してください" -ForegroundColor Yellow
+    Write-Fail "Release ${TagName} の添付ファイルを取得できませんでした（gh release download）"
+    Write-Host "  release.yml の実行結果で添付されたかを確かめ、-SkipTag を付けて再実行してください" -ForegroundColor Yellow
     exit 1
 }
 try {
@@ -403,28 +413,48 @@ if ($problems.Count -gt 0) {
 }
 Write-Success "添付ファイルが SHA-256 と一致することを確認（$($expectedAssets.Count) 件）"
 
-# 来歴の証明（どのコミットの、どのワークフローから作られたか）が GitHub に登録されていることを確かめる（Issue #2506）。
-# 署名の検証は gh attestation verify で行う（gh 2.49 以降。受け取る側の手順は IT担当者ガイド §8.6）
-$attestationsPath = ($releaseApiPath -replace '/releases/\d+$', '') + "/attestations/sha256:"
+# 来歴の証明を検証する（Issue #2506）。証明があるだけでは足りない（書き込み権限があれば、別のワークフローでも証明を付けられる）ので、
+# このタグのコミットから、release.yml が GitHub のランナーで作ったものであることまで確かめる
+$tagCommit = git -C $ProjectRoot rev-parse --verify --quiet "refs/tags/${TagName}^{commit}"
+if ($LASTEXITCODE -ne 0 -or "$tagCommit" -notmatch '^[0-9a-f]{40}$') {
+    Write-Fail "タグ ${TagName} のコミットを取得できませんでした"
+    Write-Host "  git fetch origin tag ${TagName} を実行し、-SkipTag を付けて再実行してください" -ForegroundColor Yellow
+    exit 1
+}
+$repoPath = $releaseApiPath -replace '^repos/|/releases/\d+$', ''
 foreach ($line in $expectedAssets) {
-    $attestationsJson = Invoke-Gh api ($attestationsPath + $line.Substring(0, 64)) 2>$null
-    if ($LASTEXITCODE -ne 0 -or -not (Test-AttestationExists -ApiJson ($attestationsJson -join "`n"))) {
-        Write-Fail "$(Get-Sha256SumLineName $line) の来歴の証明が見つからないため、公開しません"
-        Write-Host "  GitHub Actions の release.yml の attest ジョブを確かめてください" -ForegroundColor Yellow
+    $assetName = Get-Sha256SumLineName $line
+    $assetPath = Join-Path $downloadDir $assetName
+    if (-not (Test-Path -LiteralPath $assetPath) -or (Get-Sha256SumLine -Path $assetPath) -cne $line) {
+        Write-Fail "取得した ${assetName} が SHA-256 と一致しないため、公開しません"
+        Write-Host $resumeHint -ForegroundColor Yellow
+        exit 1
+    }
+    Invoke-Gh attestation verify (ConvertTo-WslPath $assetPath) --repo $repoPath `
+        --signer-workflow "${repoPath}/.github/workflows/release.yml" `
+        --source-ref "refs/tags/${TagName}" --source-digest $tagCommit --deny-self-hosted-runners
+    if ($LASTEXITCODE -ne 0) {
+        Write-Fail "${assetName} の来歴の証明を検証できないため、公開しません"
+        Write-Host "  GitHub Actions の release.yml の attest ジョブと、上に出た gh の表示を確かめてください" -ForegroundColor Yellow
         Write-Host $resumeHint -ForegroundColor Yellow
         exit 1
     }
 }
-Write-Success "来歴の証明を確認（$($expectedAssets.Count) 件）"
+Write-Success "来歴の証明を検証しました（$($expectedAssets.Count) 件）"
 
-Invoke-Gh release edit $TagName --draft=false
-if ($LASTEXITCODE -ne 0) {
-    Write-Fail "GitHub Release ${TagName} を公開できませんでした（gh release edit --draft=false）"
+# 変更できなくする設定が外れたまま公開すると、後から有効にしてもその版には効かないので、公開の前に確かめる
+$immutableSetting = $null
+try { $immutableSetting = ((Invoke-Gh api "repos/${repoPath}/immutable-releases") -join "`n") | ConvertFrom-Json } catch { $immutableSetting = $null }
+if ($null -eq $immutableSetting -or $immutableSetting.enabled -ne $true) {
+    Write-Fail "公開した Release を変更できなくする設定（immutable releases）が有効なことを確かめられないため、公開しません"
+    Write-Host "  リポジトリの Settings → General → Releases の「Enable release immutability」を有効にしてください" -ForegroundColor Yellow
     Write-Host $resumeHint -ForegroundColor Yellow
     exit 1
 }
 
-# 終了コードは成功の根拠にしない（Issue #2246）。公開されたことと、変更できなくなったことを読み戻して確かめる
+# 終了コードは成否の根拠にしない（Issue #2246。応答だけが失われ、公開は済んでいることもある）。
+# 公開されたことと、変更できなくなったことを読み戻して確かめる
+Invoke-Gh release edit $TagName --draft=false
 $published = $null
 try { $published = ((Invoke-Gh api $releaseApiPath) -join "`n") | ConvertFrom-Json } catch { $published = $null }
 if ($null -eq $published -or $published.draft -ne $false) {
@@ -435,7 +465,7 @@ if ($null -eq $published -or $published.draft -ne $false) {
 if ($published.immutable -eq $true) {
     Write-Success "公開しました（以後、成果物とタグは変更できません）"
 } else {
-    Write-Warn "公開しましたが、変更できない状態（immutable）になっていません。リポジトリの Settings → General → Releases の「Enable release immutability」を確認してください"
+    Write-Warn "公開しましたが、変更できない状態（immutable）になっていません。Release ページに「Immutable」と表示されるかを確かめ、表示されなければ版を上げて出し直してください"
 }
 
 # ─────────────────────────────────────────────────
