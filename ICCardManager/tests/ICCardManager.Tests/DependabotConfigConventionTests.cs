@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Xml.Linq;
 using FluentAssertions;
 using Xunit;
 using YamlDotNet.RepresentationModel;
@@ -25,6 +26,9 @@ public class DependabotConfigConventionTests
 
     private static readonly string[] SampleProjects = { "/src/App", "/tools/Viewer" };
 
+    /// <summary>サンプルの csproj が参照するパッケージと版。</summary>
+    private static readonly (string Name, Version Version)[] SamplePackages = { ("Paid", new Version(7, 5, 0)) };
+
     private const string SampleConfig = @"version: 2
 updates:
   - package-ecosystem: ""nuget""
@@ -41,7 +45,7 @@ updates:
 
     [Fact]
     public void 検査が正しい設定を違反としないこと()
-        => Violations(SampleConfig, SampleProjects).Should().BeEmpty();
+        => Violations(SampleConfig, SampleProjects, SamplePackages).Should().BeEmpty();
 
     [Theory]
     [InlineData("      - \"/tools/Viewer\"\n", "", "/tools/Viewer が監視対象にない")]
@@ -54,6 +58,8 @@ updates:
     [InlineData("versions: [\">= 8.0.0\"]", "versions: []", "Paid: 版の範囲（versions）が無い")]
     [InlineData("versions: [\">= 8.0.0\"]", "versions: [\">= 0\"]", "Paid: 版の範囲が下限付き（>= X.Y.Z、X は 1 以上）でない")]
     [InlineData("versions: [\">= 8.0.0\"]", "versions: [\"*\"]", "Paid: 版の範囲が下限付き（>= X.Y.Z、X は 1 以上）でない")]
+    [InlineData("versions: [\">= 8.0.0\"]", "versions: [\">= 7.5.0\"]", "Paid: 版の範囲が現在の版 7.5.0 を含む")]
+    [InlineData("\"Paid\"", "\"Gone\"", "Gone: どの csproj も参照していない")]
     [InlineData("\"Paid\"", "\"*\"", "*: 名前にワイルドカードを使っている")]
     [InlineData("      # 理由\n", "", "Paid: 直前の行に理由のコメントが無い")]
     [InlineData("    ignore:", "    target-branch: \"develop\"\n    ignore:", "nuget: target-branch はセキュリティ更新に設定が効かなくなる")]
@@ -65,7 +71,7 @@ updates:
         var sample = SampleConfig.Replace("\r\n", "\n");
         sample.Should().Contain(oldText, "置換の対象が無いと、正しい設定を検査して空振りする");
 
-        Violations(sample.Replace(oldText, newText), SampleProjects).Should().Contain(expected);
+        Violations(sample.Replace(oldText, newText), SampleProjects, SamplePackages).Should().Contain(expected);
     }
 
     [Fact]
@@ -74,7 +80,7 @@ updates:
         var projects = ProjectDirectories();
         projects.Should().Contain("/ICCardManager/src/ICCardManager", "csproj の走査が空振りしていないこと");
 
-        Violations(File.ReadAllText(Path.Combine(RepositoryRoot, ".github", "dependabot.yml")), projects)
+        Violations(File.ReadAllText(Path.Combine(RepositoryRoot, ".github", "dependabot.yml")), projects, ReferencedPackages())
             .Should().BeEmpty("違反があると、脆弱性の修正の PR が作られないことに気付けない（開発者ガイド §5.7）");
     }
 
@@ -86,7 +92,16 @@ updates:
             .Distinct()
             .ToList();
 
-    private static List<string> Violations(string yaml, IReadOnlyCollection<string> projects)
+    /// <summary>すべての csproj の PackageReference（同じパッケージがプロジェクトごとに現れる）。</summary>
+    private static List<(string Name, Version Version)> ReferencedPackages()
+        => ProjectDirectories()
+            .SelectMany(d => Directory.EnumerateFiles(RepositoryRoot + d, "*.csproj"))
+            .SelectMany(f => XDocument.Load(f).Descendants().Where(e => e.Name.LocalName == "PackageReference"))
+            .Select(e => ((string)e.Attribute("Include")!, Version.Parse((string)e.Attribute("Version")!)))
+            .ToList();
+
+    private static List<string> Violations(
+        string yaml, IReadOnlyCollection<string> projects, IReadOnlyCollection<(string Name, Version Version)> packages)
     {
         var stream = new YamlStream();
         stream.Load(new StringReader(yaml));
@@ -122,14 +137,15 @@ updates:
 
             foreach (var ignore in Items(entry, "ignore").Cast<YamlMappingNode>())
             {
-                violations.AddRange(IgnoreViolations(ignore, lines));
+                violations.AddRange(IgnoreViolations(ignore, lines, packages));
             }
         }
 
         return violations;
     }
 
-    private static IEnumerable<string> IgnoreViolations(YamlMappingNode ignore, string[] lines)
+    private static IEnumerable<string> IgnoreViolations(
+        YamlMappingNode ignore, string[] lines, IReadOnlyCollection<(string Name, Version Version)> packages)
     {
         var name = Text(Child(ignore, "dependency-name"));
         if (name.Length == 0 || name.Contains("*"))
@@ -150,6 +166,19 @@ updates:
         else if (versions.Any(v => !Regex.IsMatch(v, @"^>= [1-9][0-9]*\.[0-9]+\.[0-9]+$")))
         {
             yield return $"{name}: 版の範囲が下限付き（>= X.Y.Z、X は 1 以上）でない";
+        }
+        else
+        {
+            // 現在の版を含む範囲は、そのパッケージの更新を（脆弱性の修正も含めて）すべて止める
+            var used = packages.Where(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase)).Select(p => p.Version).ToList();
+            if (used.Count == 0)
+            {
+                yield return $"{name}: どの csproj も参照していない";
+            }
+            else if (versions.Any(v => Version.Parse(v.Substring(3)) <= used.Max()))
+            {
+                yield return $"{name}: 版の範囲が現在の版 {used.Max()} を含む";
+            }
         }
 
         // Start.Line は 1 始まりなので、直前の行の添字は Line - 2
