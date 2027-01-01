@@ -65,30 +65,6 @@ function Get-Sha256SumLineName {
     return $Matches['name']
 }
 
-# 既存の行に新しい行を加える。同じファイル名の既存の行は新しい行で置き換える（作り直した配布物の古いハッシュを残さない）。
-# 既存の行の並びは保ち、新しい行は末尾に加える。
-function Merge-Sha256SumLines {
-    param(
-        [AllowEmptyCollection()][AllowNull()][string[]]$Existing,
-        [Parameter(Mandatory = $true)][string[]]$New
-    )
-    $newNames = @{}
-    foreach ($line in $New) {
-        $newNames[(Get-Sha256SumLineName $line)] = $true
-    }
-    $merged = New-Object System.Collections.Generic.List[string]
-    foreach ($line in @($Existing)) {
-        if ([string]::IsNullOrWhiteSpace($line)) { continue }
-        if (-not $newNames.ContainsKey((Get-Sha256SumLineName $line))) {
-            $merged.Add($line)
-        }
-    }
-    foreach ($line in $New) {
-        $merged.Add($line)
-    }
-    return , $merged.ToArray()
-}
-
 # SHA256SUMS.txt を読む。空行は読み飛ばし、形が崩れた行は例外にする。
 function Read-Sha256SumsFile {
     param([Parameter(Mandatory = $true)][string]$Path)
@@ -174,6 +150,14 @@ function Get-ReleaseAssetProblems {
         }
     }
     return , $problems.ToArray()
+}
+
+# 来歴の証明を返す API（repos/<所有者>/<リポジトリ>/attestations/sha256:<ハッシュ>）の出力に、証明が 1 件以上あるか（Issue #2506）
+function Test-AttestationExists {
+    param([AllowNull()][AllowEmptyString()][string]$ApiJson)
+    if ([string]::IsNullOrWhiteSpace($ApiJson)) { return $false }
+    try { $response = $ApiJson | ConvertFrom-Json } catch { return $false }
+    return @($response.attestations | Where-Object { $null -ne $_ }).Count -gt 0
 }
 
 # `gh release view --json isDraft` などの出力から、Release の状態を返す: draft（下書き）／published（公開済み）／unknown（読めない）

@@ -1189,7 +1189,9 @@ jobs:
     /// </summary>
     private static readonly (string Workflow, string Job, string Scope, string Reason)[] AllowedWritePermissions =
     {
-        ("release.yml", "create-release", "contents", "GitHub Release の作成と ZIP・SHA256SUMS.txt の添付（softprops/action-gh-release）"),
+        ("release.yml", "create-release", "contents", "GitHub Release の作成と配布物の添付（softprops/action-gh-release）"),
+        ("release.yml", "attest", "id-token", "来歴の証明に署名するための証明書の発行（actions/attest。Issue #2506）"),
+        ("release.yml", "attest", "attestations", "来歴の証明の登録（actions/attest。Issue #2506）"),
     };
 
     /// <summary>
@@ -1483,6 +1485,7 @@ jobs:
     /// </summary>
     private static readonly HashSet<string> ActionsAllowedInWriteJobs = new(StringComparer.Ordinal)
     {
+        "actions/attest",
         "actions/download-artifact",
         "softprops/action-gh-release",
     };

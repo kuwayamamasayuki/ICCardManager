@@ -493,6 +493,29 @@ namespace ICCardManager.Tests.Tools
                 .ToList();
         }
 
+        [Theory]
+        [InlineData("echo pdf> \"%~5\\%~n6.pdf\"", 0)]
+        [InlineData("exit /b 3", 1)]
+        [InlineData("exit /b 0", 1)]   // soffice は失敗しても終了コード 0 を返すことがある
+        public void PDF変換_LibreOfficeで変換し_新しいPDFができたときだけ成功とする(string sofficeBody, int expectedExitCode)
+        {
+            CopyPdfScriptToTemp();
+            Touch("ユーザーマニュアル概要版.docx", new DateTime(2026, 10, 1, 9, 0, 0));
+            Touch("ユーザーマニュアル概要版.pdf", new DateTime(2026, 9, 1, 9, 0, 0)); // 以前の版の PDF
+            // soffice --headless --norestore --convert-to pdf --outdir <フォルダー> <docx> の代役（6 番目が出力先、7 番目が docx）
+            var soffice = Path.Combine(_tempDir, "soffice.cmd");
+            File.WriteAllText(soffice, "@echo off\r\nshift\r\n" + sofficeBody + "\r\n", new UTF8Encoding(false));
+
+            var result = RunPdfScript("-Target", "user-summary", "-Force", "-SofficePath", soffice);
+
+            result.ExitCode.Should().Be(expectedExitCode, result.StdOut + result.StdErr);
+            result.StdOut.Should().NotContain(WordLaunchMarker);
+            if (expectedExitCode != 0)
+            {
+                File.Exists(Path.Combine(_tempDir, "ユーザーマニュアル概要版.pdf")).Should().BeFalse("以前の版の PDF を残すと、古いマニュアルがインストーラーに入る");
+            }
+        }
+
         private void CopyPdfScriptToTemp()
         {
             foreach (var name in new[] { "convert-to-pdf.ps1", "manual-targets.ps1" })

@@ -29,7 +29,7 @@ namespace ICCardManager.Tests.Tools
 
         public PublishReleaseScriptTests()
         {
-            foreach (var folder in new[] { "tools", @"src\ICCardManager", @"installer\output", "assets" })
+            foreach (var folder in new[] { "tools", @"src\ICCardManager", "assets" })
             {
                 Directory.CreateDirectory(Path.Combine(_root, folder));
             }
@@ -44,9 +44,9 @@ namespace ICCardManager.Tests.Tools
                 Path.Combine(_root, @"src\ICCardManager\ICCardManager.csproj"),
                 $"<Project><PropertyGroup><Version>{Version}</Version></PropertyGroup></Project>");
             File.WriteAllText(Path.Combine(_root, "CHANGELOG.md"), $"# 更新履歴\n\n### v{Version} (2027-01-01)\n\n- 変更\n", new UTF8Encoding(false));
-            File.WriteAllText(Path.Combine(_root, $@"installer\output\ICCardManager_Setup_{Version}.exe"), "installer");
             // release.yml が下書きに添付した状態
             File.WriteAllText(Path.Combine(_root, "assets", $"ICCardManager-v{Version}.zip"), "zip");
+            File.WriteAllText(Path.Combine(_root, "assets", $"ICCardManager_Setup_{Version}.exe"), "installer");
         }
 
         public void Dispose()
@@ -55,24 +55,21 @@ namespace ICCardManager.Tests.Tools
         }
 
         [Fact]
-        public void 下書きにそろえて照合してから最後に公開する()
+        public void 本文をそろえ照合してから最後に公開する()
         {
             var result = Run();
 
             result.ExitCode.Should().Be(0, result.StdOut + result.StdErr);
             Mutations().Should().Equal(
-                $"release upload v{Version}",
                 $"release edit v{Version} --notes-file",
                 $"release edit v{Version} --draft=false");
             result.StdOut.Should().Contain("以後、成果物とタグは変更できません");
-
-            File.ReadAllLines(Path.Combine(_root, "assets", "SHA256SUMS.txt")).Should().HaveCount(2, "ZIP とインストーラーの 2 行");
         }
 
         [Fact]
         public void まだReleaseが無ければタグを打ってから進み最後に公開する()
         {
-            var result = Run("$global:ReleaseMissingAtFirst = $true", arguments: "-SkipBuild");
+            var result = Run("$global:ReleaseMissingAtFirst = $true", arguments: string.Empty);
 
             result.ExitCode.Should().Be(0, result.StdOut + result.StdErr);
             Calls().Should().Contain(c => c.EndsWith($"push origin v{Version}"));
@@ -100,8 +97,41 @@ namespace ICCardManager.Tests.Tools
             var result = Run(setup);
 
             result.ExitCode.Should().Be(1);
-            result.StdOut.Should().Contain(message).And.Contain("-SkipTag -SkipBuild");
+            result.StdOut.Should().Contain(message).And.Contain("-SkipTag");
             Mutations().Should().NotContain(m => m.Contains("--draft=false"));
+        }
+
+        [Theory]
+        [InlineData("ICCardManager-v9.8.7.zip")]
+        [InlineData("ICCardManager_Setup_9.8.7.exe")]
+        [InlineData("SHA256SUMS.txt")]
+        public void 来歴の証明が無いファイルがあれば公開しない(string fileName)
+        {
+            var result = Run("$global:NotAttested = '" + fileName + "'");
+
+            result.ExitCode.Should().Be(1);
+            result.StdOut.Should().Contain(fileName + " の来歴の証明が見つからないため、公開しません");
+            Mutations().Should().NotContain(m => m.Contains("--draft=false"));
+        }
+
+        [Fact]
+        public void 添付がそろうまで待ち_そろわなければ足りないファイルを示して止まる()
+        {
+            var result = Run("$global:UploadingAsset = 'ICCardManager_Setup_9.8.7.exe'");
+
+            result.ExitCode.Should().Be(1);
+            result.StdOut.Should().Contain("秒以内に添付されませんでした: ICCardManager_Setup_9.8.7.exe");
+            Mutations().Should().BeEmpty();
+        }
+
+        [Fact]
+        public void SHA256SUMSに配布物の行が欠けていれば止まる()
+        {
+            var result = Run("Write-Sha256SumsFile -Path (Join-Path $Assets 'SHA256SUMS.txt') -Lines @(Get-Sha256SumLine -Path (Join-Path $Assets \"ICCardManager-$Tag.zip\"))");
+
+            result.ExitCode.Should().Be(1);
+            result.StdOut.Should().Contain("行が配布物と一致しません");
+            Mutations().Should().BeEmpty();
         }
 
         [Fact]
@@ -149,11 +179,10 @@ namespace ICCardManager.Tests.Tools
         private string[] Mutations() => Calls()
             .Where(c => c.StartsWith("gh release upload") || c.StartsWith("gh release edit") || c.StartsWith("gh release create") || c.StartsWith("gh release delete"))
             .Select(c => c.Substring("gh ".Length))
-            .Select(c => c.StartsWith("release upload") ? string.Join(" ", c.Split(' ').Take(3)) : c)
             .Select(c => c.Contains("--notes-file") ? c.Substring(0, c.IndexOf("--notes-file", StringComparison.Ordinal) + "--notes-file".Length) : c)
             .ToArray();
 
-        private ScriptResult Run(string setup = "", string arguments = "-SkipTag -SkipBuild") =>
+        private ScriptResult Run(string setup = "", string arguments = "-SkipTag") =>
             PowerShellScriptRunner.RunCommand(
                 "$ErrorActionPreference = 'Stop'\n" +
                 "$ProgressPreference = 'SilentlyContinue'\n" +
@@ -167,10 +196,10 @@ $Assets = Join-Path $Root 'assets'
 $Log = Join-Path $Root 'calls.log'
 $Tag = 'v9.8.7'
 . (Join-Path $Root 'tools\checksums.ps1')
-Write-Sha256SumsFile -Path (Join-Path $Assets 'SHA256SUMS.txt') -Lines @(Get-Sha256SumLine -Path (Join-Path $Assets ""ICCardManager-$Tag.zip""))
+Write-Sha256SumsFile -Path (Join-Path $Assets 'SHA256SUMS.txt') -Lines @(""ICCardManager-$Tag.zip"", 'ICCardManager_Setup_9.8.7.exe' | ForEach-Object { Get-Sha256SumLine -Path (Join-Path $Assets $_) })
 $global:Draft = $true; $global:Immutable = $true; $global:CorruptDigestOf = ''; $global:HiddenAsset = ''
 $global:ApiFails = $false; $global:DropBody = $false; $global:PublishIgnored = $false; $global:PublishedWhileWaiting = $false
-$global:Body = ''; $global:ReleaseMissingAtFirst = $false
+$global:Body = ''; $global:ReleaseMissingAtFirst = $false; $global:NotAttested = ''; $global:UploadingAsset = ''
 
 function Write-Call([string]$Text) { [System.IO.File]::AppendAllText($Log, ""$Text`n"", (New-Object System.Text.UTF8Encoding($false))) }
 
@@ -191,16 +220,14 @@ function gh {
         return (& $json @{ isDraft = $global:Draft })
     }
     if ($line -eq ""release view $Tag --json assets,isDraft"") {
-        return (& $json @{ isDraft = ($global:Draft -and -not $global:PublishedWhileWaiting); assets = @(@{ name = 'SHA256SUMS.txt'; state = 'uploaded' }) })
+        return (& $json @{ isDraft = ($global:Draft -and -not $global:PublishedWhileWaiting); assets = @(Get-ChildItem $Assets | ForEach-Object {
+            @{ name = $_.Name; state = $(if ($_.Name -eq $global:UploadingAsset) { 'open' } else { 'uploaded' }) } }) })
     }
     if ($line -eq ""release view $Tag --json body"") { return (& $json @{ body = $global:Body }) }
     if ($line -eq ""release view $Tag --json uploadUrl -q .uploadUrl"") { return 'https://uploads.example.invalid/repos/owner/repo/releases/123/assets{?name,label}' }
     if ($line -eq 'repo view --json url -q .url') { return 'https://example.invalid/owner/repo' }
     if ($line -like ""release download $Tag --pattern SHA256SUMS.txt --dir * --clobber"") {
         Copy-Item (Join-Path $Assets 'SHA256SUMS.txt') $args[6]; return
-    }
-    if ($args[0] -eq 'release' -and $args[1] -eq 'upload' -and $args[2] -eq $Tag -and $args.Count -eq 6 -and $args[5] -eq '--clobber') {
-        Copy-Item $args[3], $args[4] $Assets -Force; return
     }
     if ($args[1] -eq 'edit' -and $args[3] -eq '--notes-file' -and $args.Count -eq 5) {
         if (-not $global:DropBody) { $global:Body = [System.IO.File]::ReadAllText($args[4]) }
@@ -215,6 +242,11 @@ function gh {
             @{ name = $_.Name; state = 'uploaded'; digest = $digest }
         })
         return (& $json @{ draft = $global:Draft; immutable = ($global:Immutable -and -not $global:Draft); assets = $list })
+    }
+    if ($line -like 'api repos/owner/repo/attestations/sha256:*') {
+        $file = Get-ChildItem $Assets | Where-Object { $line.EndsWith((Get-Sha256Hex -Path $_.FullName)) }
+        if ($null -eq $file -or $file.Name -eq $global:NotAttested) { $global:LASTEXITCODE = 1; return '{""message"":""Not Found""}' }
+        return '{""attestations"":[{""repository_id"":1}]}'
     }
     Write-Call ""UNKNOWN $line""
     $global:LASTEXITCODE = 1

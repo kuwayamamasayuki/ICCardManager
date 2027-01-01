@@ -98,6 +98,7 @@ jobs:
         $tools = ./tools/install-build-tools.ps1 -Directory (Join-Path $env:RUNNER_TEMP "build-tools")
         $env:PATH = "$($tools.PandocDirectory);$env:PATH"
         ./installer/build-installer.ps1 -Version $env:VERSION -IsccPath $tools.IsccPath -SofficePath $tools.SofficePath
+        Move-Item "installer/output/ICCardManager_Setup_$env:VERSION.exe" .
       env:
         VERSION: ${{ steps.version.outputs.VERSION }}
       shell: pwsh
@@ -112,7 +113,7 @@ jobs:
         . ./tools/checksums.ps1
         $lines = @(
           Get-Sha256SumLine -Path "ICCardManager-$env:REF_NAME.zip"
-          Get-Sha256SumLine -Path "installer/output/ICCardManager_Setup_$env:VERSION.exe"
+          Get-Sha256SumLine -Path "ICCardManager_Setup_$env:VERSION.exe"
         )
         Write-Sha256SumsFile -Path $Sha256SumsFileName -Lines $lines
         $lines | Write-Host
@@ -127,15 +128,41 @@ jobs:
         name: release-files
         path: |
           ICCardManager/ICCardManager-${{ env.REF_NAME }}.zip
-          ICCardManager/installer/output/ICCardManager_Setup_${{ steps.version.outputs.VERSION }}.exe
+          ICCardManager/ICCardManager_Setup_${{ steps.version.outputs.VERSION }}.exe
           ICCardManager/SHA256SUMS.txt
         if-no-files-found: error
         retention-days: 7
 
+  # 配布物に来歴の証明（attestation）を付ける（Issue #2506）。「どのコミットの、どのワークフローから作られたか」を GitHub が
+  # 署名して記録するので、受け取った側が gh attestation verify で確かめられる。コード署名の代わりにはならない。
+  # 署名に使う権限を持つので、create-release と同じくリポジトリのコードを動かさない
+  attest:
+    needs: build-release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # id-token は署名用の証明書の発行、attestations は証明の登録に要る
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+
+    steps:
+    - name: Download release files
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: release-files
+        path: release-files
+
+    - name: Attest build provenance
+      uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+      with:
+        subject-path: release-files/*
+
   # GitHub Release の作成だけを行う（Issue #2504）。リポジトリに書き込めるトークンを持つので、リポジトリのコードも
   # dotnet も動かさない: checkout と run: を持たず、CiWorkflowConventionTests が許すアクションだけを使う。
   create-release:
-    needs: build-release
+    needs: [build-release, attest]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -158,29 +185,25 @@ jobs:
           ## 交通系ICカード管理システム：ピッすい ${{ needs.build-release.outputs.version }}
 
           ### ダウンロード
-          - `ICCardManager-${{ github.ref_name }}.zip` をダウンロードして展開してください
-          - `ICCardManager.exe` を実行してください
+          - `ICCardManager_Setup_${{ needs.build-release.outputs.version }}.exe` をダウンロードして実行してください
 
           ### 動作要件
           - Windows 11
           - PaSoRi (RC-S300/RC-S380)
 
           ### SHA-256（改ざんの確認）
-          ダウンロードしたファイルの `Get-FileHash -Algorithm SHA256 <ファイル>` の値を、次の値（`SHA256SUMS.txt` にも記載）と照合してください（大文字・小文字は問いません）。
-
-          ```text
-          ${{ needs.build-release.outputs.zip-sha256 }}  ICCardManager-${{ github.ref_name }}.zip
-          ```
+          添付の `SHA256SUMS.txt` を参照してください。
 
           ### 変更内容
           変更内容はコミットログを参照してください。
         files: |
           release-files/ICCardManager-${{ github.ref_name }}.zip
+          release-files/ICCardManager_Setup_${{ needs.build-release.outputs.version }}.exe
           release-files/SHA256SUMS.txt
         # 添付するファイルが見つからないときに、警告だけで Release を作らない
         fail_on_unmatched_files: true
-        # 下書きで作る（Issue #2505）。公開すると成果物とタグを変更できなくなる（immutable releases）ため、インストーラーの
-        # 添付・本文の更新・照合まで終えてから tools/publish-release.ps1 が公開する
+        # 下書きで作る（Issue #2505）。公開すると成果物とタグを変更できなくなる（immutable releases）ため、
+        # 本文の更新・照合まで終えてから tools/publish-release.ps1 が公開する
         draft: true
         prerelease: ${{ contains(github.ref_name, '-') }}
       env:
