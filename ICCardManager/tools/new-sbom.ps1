@@ -132,7 +132,7 @@ function Get-SbomProblems {
     )
     $problems = New-Object System.Collections.Generic.List[string]
 
-    # 部品のファイル（小文字の名前と SHA-256）→ 部品の名前
+    # 部品のファイル（小文字の名前と SHA-256）→ 部品の purl（名前だけにすると、配布していない版が混ざっても気付けない）
     $providers = @{}
     foreach ($component in $Sbom.components) {
         if ("$($component.purl)".StartsWith("pkg:nuget/")) {
@@ -144,10 +144,10 @@ function Get-SbomProblems {
             foreach ($file in @(Get-ChildItem -LiteralPath $package -Recurse -File | Where-Object { $_.Extension -eq ".dll" })) {
                 $key = "$($file.Name.ToLowerInvariant())|$(Get-Sha256Hex -Path $file.FullName)"
                 if (-not $providers.ContainsKey($key)) { $providers[$key] = @() }
-                $providers[$key] += $component.name
+                $providers[$key] += $component.purl
             }
         } elseif ($component.name -ne $SqliteName) {
-            $providers["$($component.name.ToLowerInvariant()).dll|$($component.hashes[0].content)"] = @($component.name)
+            $providers["$($component.name.ToLowerInvariant()).dll|$($component.hashes[0].content)"] = @($component.purl)
         }
     }
 
@@ -156,18 +156,20 @@ function Get-SbomProblems {
     foreach ($expected in $OwnFiles + "felicalib.dll") {
         if ($files.Name -notcontains $expected) { $problems.Add("${expected}: 配布するフォルダーにありません（$root）") }
     }
+    # SQLite 本体は DLL のファイルとしては突き合わせられないので、載っていることだけを確かめる
+    if (@($Sbom.components | Where-Object { $_.name -eq $SqliteName }).Count -ne 1) { $problems.Add("${SqliteName}: SQLite 本体の部品が SBOM にありません") }
     $used = @{}
     foreach ($file in $files) {
         if ($OwnFiles -contains $file.Name) { continue }
         $key = "$($file.Name.ToLowerInvariant())|$(Get-Sha256Hex -Path $file.FullName)"
         if ($providers.ContainsKey($key)) {
-            foreach ($name in $providers[$key]) { $used[$name] = $true }
+            foreach ($purl in $providers[$key]) { $used[$purl] = $true }
         } else {
             $problems.Add("$($file.FullName.Substring($root.Length + 1)): SBOM のどの部品とも一致しません（一覧に無いか、版が違います）")
         }
     }
     foreach ($component in $Sbom.components) {
-        if (-not $used.ContainsKey($component.name) -and $MetaPackages -notcontains $component.name -and $component.name -ne $SqliteName) {
+        if (-not $used.ContainsKey($component.purl) -and $MetaPackages -notcontains $component.name -and $component.name -ne $SqliteName) {
             $problems.Add("$($component.name) $($component.version): SBOM にありますが、DLL を配布していません")
         }
     }

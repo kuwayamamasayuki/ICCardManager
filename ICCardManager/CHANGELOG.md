@@ -10,7 +10,7 @@
   - 推移的依存に脆弱性が見つかったときの直し方を開発者ガイド §5.7 に追記。07_テスト設計書に UT-153 を追加。単体テスト +20（`Tools/CheckVulnerablePackagesScriptTests` 18 件を新設、`CiWorkflowConventionTests` 35→37）で 10,866→10,886、合計 11,147→11,167
 - Issue #2507 配布物に含まれるライブラリの機械可読な一覧（SBOM。CycloneDX 形式）を、版ごとに GitHub Release へ添付するようにした。次の版から、脆弱性が公表されたときに影響を受ける版を調べられる
   - `release.yml` が `tools/new-sbom.ps1` で作る。本体と DebugDataViewer の NuGet パッケージに、`felicalib.dll` と `SQLite.Interop.dll` に埋め込まれた SQLite 本体を足し、配布する DLL と SHA-256 で突き合わせて、食い違えば止まる。`SHA256SUMS.txt` と来歴の証明の対象にもなる
-  - 調べ方を開発者ガイド §5.7、導入先の情報システム部門への渡し方を IT担当者ガイド §8.6 に追記。07_テスト設計書に UT-160 を追加。単体テスト 11,048→11,066、合計 11,329→11,347
+  - 調べ方を開発者ガイド §5.7、導入先の情報システム部門への渡し方を IT担当者ガイド §8.6 に追記。07_テスト設計書に UT-160 を追加。単体テスト 11,048→11,068、合計 11,329→11,349
 - Issue #2506 配布するインストーラーを GitHub Actions で作り、どのコミットから作られたかを示す署名付きの証明（来歴の証明）を付けるようにした。次の版から、`gh attestation verify` で確かめられる（IT担当者ガイド §8.6）
   - Inno Setup・pandoc・LibreOffice は版と SHA-256 を固定して導入する（`tools/install-build-tools.ps1`）。マニュアルの PDF は LibreOffice で変換する。Word と同じ見た目になるよう、段落スタイルの定義とフォントの指定を補う
   - **マニュアルの変換に失敗したら、インストーラーを作らずに止まるようにした**。これまでは警告だけで続行し、以前の版の .docx・.pdf が同梱され得た

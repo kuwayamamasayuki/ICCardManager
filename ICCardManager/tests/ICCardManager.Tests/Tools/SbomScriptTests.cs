@@ -79,6 +79,16 @@ namespace ICCardManager.Tests.Tools
             Problems().Should().Contain(p => p.StartsWith("felicalib.dll: SBOM のどの部品とも一致しません"));
         }
 
+        [Fact]
+        public void 突き合わせ_SQLite本体の部品が抜けていれば検出する()
+            => Problems(s => s.Replace("\"name\":\"SQLite\"", "\"name\":\"System.Data.SQLite.Core\""))
+                .Should().Contain(p => p.StartsWith("SQLite: SQLite 本体の部品が SBOM にありません"));
+
+        [Fact]
+        public void 突き合わせ_配布していない版が混ざっていれば検出する()
+            => Problems(s => s.Replace("{\"components\":[", "{\"components\":[{\"name\":\"Lib.A\",\"version\":\"1.1.0\",\"purl\":\"pkg:nuget/Lib.A@1.1.0\"},"))
+                .Should().Equal("Lib.A 1.1.0: SBOM にありますが、DLL を配布していません");
+
         [Theory]
         [InlineData("felicalib.dll")]
         [InlineData("ICCardManager.exe")]
@@ -189,15 +199,15 @@ namespace ICCardManager.Tests.Tools
         /// <summary>
         /// 突き合わせの結果。felicalib.dll の SHA-256 は "abc" のもの。
         /// </summary>
-        private string[] Problems()
+        private string[] Problems(Func<string, string>? editSbom = null)
         {
-            var result = Run("(Get-SbomProblems" + Arguments() + ") -join \"`n\"");
+            var result = Run("(Get-SbomProblems" + Arguments(editSbom) + ") -join \"`n\"");
 
             result.ExitCode.Should().Be(0, result.StdErr);
             return result.StdOut.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
         }
 
-        private string Arguments()
+        private string Arguments(Func<string, string>? editSbom = null)
         {
             var components = new[] { ("Lib.A", "1.0.0"), ("Lib.B", "2.0.0"), ("System.Data.SQLite.Core", "1.0.119") }
                 .Select(c => $"{{\"name\":\"{c.Item1}\",\"version\":\"{c.Item2}\",\"purl\":\"pkg:nuget/{c.Item1}@{c.Item2}\"}}")
@@ -206,6 +216,7 @@ namespace ICCardManager.Tests.Tools
                 .Append("{\"name\":\"SQLite\",\"version\":\"3.46.1\",\"purl\":\"pkg:generic/sqlite@3.46.1\"}");
             var sbom = "{\"components\":[" + string.Join(",", components) + "]}";
 
+            sbom = editSbom?.Invoke(sbom) ?? sbom;
             return " -Sbom (" + Q(sbom) + " | ConvertFrom-Json) -PublishDirectory " + Q(Publish) + " -PackagesDirectory " + Q(Packages);
         }
 
