@@ -9,7 +9,7 @@
   - 週次・main への push・手動に加え、依存（csproj・ロックファイル・`Directory.Build.*`・`nuget.config`）を変える PR でも実行する。リリース前のチェックも同じスクリプトにそろえた
   - 推移的依存に脆弱性が見つかったときの直し方を開発者ガイド §5.7 に追記。07_テスト設計書に UT-153 を追加。単体テスト +20（`Tools/CheckVulnerablePackagesScriptTests` 18 件を新設、`CiWorkflowConventionTests` 35→37）で 10,866→10,886、合計 11,147→11,167
 - Issue #2503 Dependabot が、修正版がメジャー更新にしか無い脆弱性の PR を作らなかったのを直した。`dependabot.yml` でメジャー更新を一律に無視する条件が、NuGet ではセキュリティ更新にも当たっていた（dependabot-core の実装で確認）
-  - 一律の無視をやめ、上げないパッケージ（FluentAssertions 8.0 以降・coverlet.collector 4.0 以降）だけを理由とともに指定した。メジャー更新の PR も作られるようになる
+  - 一律の無視をやめ、上げないパッケージ（FluentAssertions 8.0 以降・coverlet.collector 4.0 以降・Microsoft.CodeAnalysis.NetAnalyzers 9.0 以降）だけを理由とともに指定した。メジャー更新の PR も作られるようになる
   - インストーラーに同梱する DebugDataViewer を監視対象に加えた。同じパッケージの更新は、全プロジェクト分を 1 つの PR にまとめる
   - 全 csproj が監視対象にあることなどを `DependabotConfigConventionTests`（22 件）で検査する。07_テスト設計書に UT-155 を追加。単体テスト 10,924→10,946、合計 11,205→11,227
 

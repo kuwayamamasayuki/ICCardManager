@@ -44,6 +44,8 @@ updates:
         group-by: dependency-name
         exclude-patterns:
           - ""Ext.*""
+      security:
+        applies-to: security-updates
     ignore:
       # 理由
       - dependency-name: ""Paid""
@@ -189,11 +191,15 @@ updates:
 
         // patterns の無いグループは「すべて」に一致する
         return from all in groups.Where(g => Child(g.Node, "patterns") == null)
-               from named in groups.Where(g => g.Name != all.Name)
+               from named in groups.Where(g => g.Name != all.Name && AppliesTo(g.Node) == AppliesTo(all.Node))
                from pattern in Items(named.Node, "patterns").Select(Text)
                where !Items(all.Node, "exclude-patterns").Select(Text).Contains(pattern)
                select $"グループ {all.Name} が {pattern} を除いていない";
     }
+
+    /// <summary>グループの対象（通常の更新かセキュリティ更新か）。省略時は通常の更新。</summary>
+    private static string AppliesTo(YamlMappingNode group)
+        => Child(group, "applies-to") is { } node ? Text(node) : "version-updates";
 
     private static IEnumerable<string> IgnoreViolations(
         YamlMappingNode ignore, string[] lines, IReadOnlyCollection<(string Name, Version Version)>? packages)

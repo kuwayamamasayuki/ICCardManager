@@ -65,6 +65,9 @@ updates:
       # 6.0.4 では net48 のアセンブリの計装が効かず、カバレッジを計測できない（Issue #2166。ICCardManager.Tests.csproj）
       - dependency-name: "coverlet.collector"
         versions: [">= 4.0.0"]
+      # global.json の SDK（8.0）に版をそろえる（ICCardManager.csproj）。SDK を上げるときに範囲も上げる
+      - dependency-name: "Microsoft.CodeAnalysis.NetAnalyzers"
+        versions: [">= 9.0.0"]
 
   # GitHub Actions 本体（actions/checkout 等）
   - package-ecosystem: "github-actions"
