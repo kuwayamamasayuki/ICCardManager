@@ -346,7 +346,7 @@ if ($InstallerFile) {
 
 # 作成したインストーラーの SHA-256 を、sha256sum 互換の形式で隣に書き出す（Issue #2268）。
 # コード署名の証明書が無いため、共有フォルダー等で受け渡すときに受け取った側が Get-FileHash で照合できるようにする。
-# GitHub Release へは publish-release.ps1 が SHA256SUMS.txt と本文に載せる（形式は tools/checksums.ps1 の 1 か所）
+# GitHub Release に載る SHA-256 は、release.yml が作ったインストーラーのもの（形式は同じ tools/checksums.ps1）
 . (Join-Path $ProjectRoot "tools\checksums.ps1")
 $SetupPath = Join-Path $OutputDir "ICCardManager_Setup_${Version}.exe"
 $ChecksumPath = "${SetupPath}.sha256"

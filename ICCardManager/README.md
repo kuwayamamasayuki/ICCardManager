@@ -176,6 +176,7 @@ dotnet publish src/ICCardManager/ICCardManager.csproj -c Release
 #### 前提条件
 
 - [Inno Setup 6](https://jrsoftware.org/isinfo.php)（**6.7.0 以降**。古い版では `.iss` の版の検査でコンパイルが止まる。Issue #2261）がインストールされていること
+- [pandoc](https://pandoc.org/) と Microsoft Word（マニュアルの変換用）がインストールされていること。無いときはインストーラーを作らずに止まる（マニュアルが要らない動作確認では `-SkipManuals` を付ける）
 
 #### ビルド手順
 

@@ -1,6 +1,6 @@
 ﻿# 配布物の SHA-256 チェックサム（SHA256SUMS.txt）の作成と読み書き（Issue #2268）
-# release.yml（ZIP）・publish-release.ps1（インストーラーを加えて Release 本文にも載せる）・
-# build-installer.ps1（インストーラーの隣に書き出す）から dot-source する。
+# release.yml（配布物の SHA256SUMS.txt を作る）・publish-release.ps1（添付されたものを読んで照合し、Release 本文に載せる）・
+# build-installer.ps1（手元で作ったインストーラーの隣に書き出す）から dot-source する。
 # 単体テストは Windows PowerShell 5.1 で読み込むため、このファイルは BOM 付き UTF-8 で保存し、
 # 5.1 で使えない構文（?? / 三項演算子など）を書かない。
 #
