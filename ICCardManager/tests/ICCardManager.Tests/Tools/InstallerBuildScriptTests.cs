@@ -115,6 +115,30 @@ namespace ICCardManager.Tests.Tools
             File.ReadAllText(Path.Combine(_tempDir, "docs", "manual", "pdf-args.txt")).Should().Contain("True|soffice-path", "作り直しと LibreOffice の場所を渡す");
         }
 
+        /// <summary>.docx はリポジトリに無いので、一度も変換していない環境では同梱できない。Inno Setup のエラーより先に理由を示す。</summary>
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void SkipManualsは_以前に変換したdocxがそろっているときだけ使える(bool converted)
+        {
+            var marker = PrepareInstallerFolder("convert-to-docx.ps1");
+            var manualDir = Path.Combine(_tempDir, "docs", "manual");
+            File.Copy(Path.Combine(ProjectDir, "docs", "manual", "manual-targets.ps1"), Path.Combine(manualDir, "manual-targets.ps1"));
+            foreach (var name in new[] { "はじめに", "ユーザーマニュアル", "ユーザーマニュアル概要版", "管理者マニュアル", "かんたん導入ガイド" }.Concat(converted ? new[] { "IT担当者ガイド" } : new string[0]))
+            {
+                File.WriteAllText(Path.Combine(manualDir, name + ".docx"), "docx");
+            }
+
+            var result = RunBuildInstaller(" -SkipManuals");
+
+            File.Exists(marker).Should().Be(converted, result.StdOut + result.StdErr);
+            if (!converted)
+            {
+                result.ExitCode.Should().NotBe(0);
+                (result.StdOut + result.StdErr).Should().Contain("IT担当者ガイド.docx").And.NotContain("開発者ガイド.docx", "開発者ガイドは同梱しない");
+            }
+        }
+
         [Fact]
         public void 復元はロックファイルどおりに行うこと()
         {
@@ -133,7 +157,7 @@ namespace ICCardManager.Tests.Tools
             var text = Encoding.ASCII.GetString(bytes);
 
             bytes.Should().OnlyContain(b => b < 0x80, "cmd.exe はバッチファイル中の多バイト文字で読み取り位置がずれる");
-            text.Should().Contain("-File \"%~dp0build-installer.ps1\"");
+            text.Should().Contain("-File \"%~dp0build-installer.ps1\" %*", "-SkipManuals などのオプションも渡す");
             text.Should().NotContain("dotnet").And.NotContain("ISCC").And.NotContain("pandoc", "手順を 2 か所に書くと片方だけ直される");
         }
 
@@ -163,9 +187,9 @@ namespace ICCardManager.Tests.Tools
             return marker;
         }
 
-        private ScriptResult RunBuildInstaller() => PowerShellScriptRunner.RunCommand(
+        private ScriptResult RunBuildInstaller(string extraArguments = "") => PowerShellScriptRunner.RunCommand(
             "& " + Q(Path.Combine(_tempDir, "installer", "build-installer.ps1")) +
-            " -SkipBuild -Version 9.8.7 -IsccPath " + Q(Path.Combine(_tempDir, "iscc.cmd")) + " -SofficePath 'soffice-path'\n" +
+            " -SkipBuild -Version 9.8.7 -IsccPath " + Q(Path.Combine(_tempDir, "iscc.cmd")) + " -SofficePath 'soffice-path'" + extraArguments + "\n" +
             "exit $LASTEXITCODE");
 
         private static ScriptResult RunWithTools(string command) => PowerShellScriptRunner.RunCommand(

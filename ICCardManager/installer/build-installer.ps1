@@ -1,6 +1,6 @@
 ﻿# ICCardManager インストーラービルドスクリプト
 # 使用方法: .\build-installer.ps1 [-SkipBuild] [-SkipManuals] [-Version "1.0.0"]
-#   -SkipManuals: マニュアルを変換せず、今ある .docx / .pdf をそのまま同梱する（手元での動作確認用。配布しないこと）
+#   -SkipManuals: マニュアルを変換せず、以前に変換した .docx / .pdf をそのまま同梱する（手元での動作確認用。配布しないこと）
 #   -IsccPath / -SofficePath: 道具の場所を指定する（release.yml が tools/install-build-tools.ps1 の導入先を渡す。Issue #2506）
 #
 # 配布するインストーラーは release.yml が作る（Issue #2506）。手元で作ったものは動作確認にだけ使う
@@ -280,6 +280,12 @@ $ConvertDocxScript = Join-Path $ManualDir "convert-to-docx.ps1"
 # 以前の版のときに作った .docx / .pdf が黙って入っていた
 if ($SkipManuals) {
     Write-Host "  警告: -SkipManuals のため、今ある .docx / .pdf をそのまま同梱します。配布しないでください。" -ForegroundColor Yellow
+    # .docx はリポジトリに無く、インストーラーの定義では必須。一度も変換していない環境では、Inno Setup より前に止めて理由を示す
+    . (Join-Path $ManualDir "manual-targets.ps1")
+    $MissingDocx = @(Get-ManualTargets | Where-Object { $_.Key -ne "dev" -and -not (Test-Path -LiteralPath (Join-Path $ManualDir $_.Docx)) } | ForEach-Object { $_.Docx })
+    if ($MissingDocx.Count -gt 0) {
+        throw "-SkipManuals は、以前に変換した .docx があるときだけ使えます（無いもの: $($MissingDocx -join '、')）。pandoc を入れて docs\manual\convert-to-docx.ps1 を一度実行してください"
+    }
 } else {
     # -Force: 常に再変換（古い.docxの残存を防止） / -Version: .csprojのバージョンを.docxに注入（Issue #789）
     Push-Location $ManualDir

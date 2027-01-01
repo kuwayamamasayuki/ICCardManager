@@ -2,7 +2,7 @@
 # 配布物は release.yml がすべて作り、下書きの Release に添付する（Issue #2506。このスクリプトはビルドもアップロードもしない）。
 # ここでは本文をそろえ、添付ファイルの SHA-256 と来歴の証明を確かめてから、最後に公開する。
 # 公開した Release は成果物もタグも変更できない（immutable releases。Issue #2505）ので、再実行できるのは下書きの間だけ
-# 使用方法: pwsh.exe -File tools/publish-release.ps1 -Version 1.25.1 [-SkipTag] [-Force] [-ReleaseWaitSeconds 900]
+# 使用方法: pwsh.exe -File tools/publish-release.ps1 -Version 1.25.1 [-SkipTag] [-Force] [-ReleaseWaitSeconds 3600]
 
 param(
     [Parameter(Mandatory = $true)]
