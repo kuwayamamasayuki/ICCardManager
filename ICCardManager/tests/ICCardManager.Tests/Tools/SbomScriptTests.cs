@@ -24,6 +24,8 @@ namespace ICCardManager.Tests.Tools
 
         private readonly string _root = Path.Combine(Path.GetTempPath(), "sbom-tests-" + Guid.NewGuid().ToString("N"));
 
+        private const string SqliteComponentJson = "{\"name\":\"SQLite\",\"version\":\"3.46.1\",\"purl\":\"pkg:generic/sqlite@3.46.1\"}";
+
         private string Publish => Path.Combine(_root, "publish");
 
         private string Packages => Path.Combine(_root, "packages");
@@ -81,8 +83,8 @@ namespace ICCardManager.Tests.Tools
 
         [Fact]
         public void 突き合わせ_SQLite本体の部品が抜けていれば検出する()
-            => Problems(s => s.Replace("\"name\":\"SQLite\"", "\"name\":\"System.Data.SQLite.Core\""))
-                .Should().Contain(p => p.StartsWith("SQLite: SQLite 本体の部品が SBOM にありません"));
+            => Problems(s => s.Replace("," + SqliteComponentJson, string.Empty))
+                .Should().Equal("SQLite: SQLite 本体の部品が SBOM にありません");
 
         [Fact]
         public void 突き合わせ_配布していない版が混ざっていれば検出する()
@@ -213,7 +215,7 @@ namespace ICCardManager.Tests.Tools
                 .Select(c => $"{{\"name\":\"{c.Item1}\",\"version\":\"{c.Item2}\",\"purl\":\"pkg:nuget/{c.Item1}@{c.Item2}\"}}")
                 .Append("{\"name\":\"felicalib\",\"version\":\"0.4.1\",\"purl\":\"pkg:github/tmurakam/felicalib@0.4.1\",\"hashes\":[{\"alg\":\"SHA-256\"," +
                     "\"content\":\"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"}]}")
-                .Append("{\"name\":\"SQLite\",\"version\":\"3.46.1\",\"purl\":\"pkg:generic/sqlite@3.46.1\"}");
+                .Append(SqliteComponentJson);
             var sbom = "{\"components\":[" + string.Join(",", components) + "]}";
 
             sbom = editSbom?.Invoke(sbom) ?? sbom;
