@@ -749,7 +749,7 @@ jobs:
     /// <summary>
     /// すべてのワークフローのアクションを commit SHA で固定する（Issue #2117）。タグ（<c>@v7</c>）は作者が
     /// 別のコミットへ付け替えられるため、付け替えられた中身がそのまま実行される。release.yml は
-    /// <c>contents: write</c> の権限で配布物を作るので、その経路を塞ぐ。
+    /// 配布物を作り、<c>contents: write</c> の権限で Release に載せるので、その経路を塞ぐ。
     /// </summary>
     [Fact]
     public void すべてのアクションはcommit_SHAで固定されていること()
