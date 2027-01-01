@@ -49,6 +49,7 @@ namespace ICCardManager.Tests.Tools
             // release.yml が下書きに添付した状態
             File.WriteAllText(Path.Combine(_root, "assets", $"ICCardManager-v{Version}.zip"), "zip");
             File.WriteAllText(Path.Combine(_root, "assets", $"ICCardManager_Setup_{Version}.exe"), "installer");
+            File.WriteAllText(Path.Combine(_root, "assets", $"ICCardManager_{Version}.cdx.json"), "sbom");
         }
 
         public void Dispose()
@@ -128,6 +129,7 @@ namespace ICCardManager.Tests.Tools
         [Theory]
         [InlineData("ICCardManager-v9.8.7.zip")]
         [InlineData("ICCardManager_Setup_9.8.7.exe")]
+        [InlineData("ICCardManager_9.8.7.cdx.json")]
         [InlineData("SHA256SUMS.txt")]
         public void 来歴の証明を検証できないファイルがあれば公開しない(string fileName)
         {
@@ -145,7 +147,7 @@ namespace ICCardManager.Tests.Tools
 
             result.ExitCode.Should().Be(0, result.StdOut + result.StdErr);
             var verifications = Calls().Where(c => c.StartsWith("gh attestation verify ") && !c.EndsWith("--help")).ToList();
-            verifications.Should().HaveCount(3, "ZIP・インストーラー・SHA256SUMS.txt");
+            verifications.Should().HaveCount(4, "ZIP・インストーラー・SBOM・SHA256SUMS.txt");
             verifications.Should().OnlyContain(c => c.EndsWith(
                 " --repo owner/repo --signer-workflow owner/repo/.github/workflows/release.yml" +
                 " --source-ref refs/tags/v9.8.7 --source-digest " + TagCommit + " --deny-self-hosted-runners"));
@@ -265,7 +267,7 @@ $Assets = Join-Path $Root 'assets'
 $Log = Join-Path $Root 'calls.log'
 $Tag = 'v9.8.7'
 . (Join-Path $Root 'tools\checksums.ps1')
-Write-Sha256SumsFile -Path (Join-Path $Assets 'SHA256SUMS.txt') -Lines @(""ICCardManager-$Tag.zip"", 'ICCardManager_Setup_9.8.7.exe' | ForEach-Object { Get-Sha256SumLine -Path (Join-Path $Assets $_) })
+Write-Sha256SumsFile -Path (Join-Path $Assets 'SHA256SUMS.txt') -Lines @(""ICCardManager-$Tag.zip"", 'ICCardManager_Setup_9.8.7.exe', 'ICCardManager_9.8.7.cdx.json' | ForEach-Object { Get-Sha256SumLine -Path (Join-Path $Assets $_) })
 $global:Draft = $true; $global:Immutable = $true; $global:CorruptDigestOf = ''; $global:HiddenAsset = ''
 $global:ApiFails = $false; $global:DropBody = $false; $global:PublishIgnored = $false; $global:PublishedWhileWaiting = $false
 $global:Body = ''; $global:ReleaseMissingAtFirst = $false; $global:NotAttested = ''; $global:UploadingAsset = ''

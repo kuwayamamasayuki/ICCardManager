@@ -31,8 +31,8 @@ $ChangelogPath = Join-Path $ProjectRoot "CHANGELOG.md"
 
 $TagName = "v${Version}"
 
-# release.yml が Release に添付する配布物（SHA256SUMS.txt にはこの 2 つの行がある）
-$DistributionFiles = @("ICCardManager-${TagName}.zip", "ICCardManager_Setup_${Version}.exe")
+# release.yml が Release に添付する配布物（SHA256SUMS.txt にはこの 3 つの行がある）。最後は部品の一覧（SBOM。Issue #2507）
+$DistributionFiles = @("ICCardManager-${TagName}.zip", "ICCardManager_Setup_${Version}.exe", "ICCardManager_${Version}.cdx.json")
 
 # リリースノートの組み立てと照合（Issue #2246）。配布物の SHA-256（checksums.ps1、Issue #2268）も併せて読み込まれる
 . (Join-Path $ScriptDir "release-notes.ps1")

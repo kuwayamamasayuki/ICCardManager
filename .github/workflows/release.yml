@@ -103,10 +103,18 @@ jobs:
         VERSION: ${{ steps.version.outputs.VERSION }}
       shell: pwsh
 
+    # 部品の一覧（SBOM）を作り、配布する DLL と突き合わせる（Issue #2507）。publish には直前のステップで作った
+    # 本体と DebugDataViewer（Tools）がある
+    - name: Create SBOM
+      run: ./tools/new-sbom.ps1 -Version $env:VERSION -OutputPath "ICCardManager_$env:VERSION.cdx.json"
+      env:
+        VERSION: ${{ steps.version.outputs.VERSION }}
+      shell: pwsh
+
     # 配布物の SHA-256 を sha256sum 互換の SHA256SUMS.txt に書き、Release に添付して本文にも載せる（Issue #2268）。
     # コード署名の証明書が無いため、配布の途中（共有フォルダー経由の受け渡し等）での差し替えを受け取った側が
     # Get-FileHash で照合して検出できるようにする。形式は tools/checksums.ps1 の 1 か所に置く。
-    # publish-release.ps1 は、行がこの 2 つ（この順）であることを確かめてから公開する。
+    # publish-release.ps1 は、行がこの 3 つ（この順）であることを確かめてから公開する。
     - name: Create checksums
       id: checksums
       run: |
@@ -114,6 +122,7 @@ jobs:
         $lines = @(
           Get-Sha256SumLine -Path "ICCardManager-$env:REF_NAME.zip"
           Get-Sha256SumLine -Path "ICCardManager_Setup_$env:VERSION.exe"
+          Get-Sha256SumLine -Path "ICCardManager_$env:VERSION.cdx.json"
         )
         Write-Sha256SumsFile -Path $Sha256SumsFileName -Lines $lines
         $lines | Write-Host
@@ -129,6 +138,7 @@ jobs:
         path: |
           ICCardManager/ICCardManager-${{ env.REF_NAME }}.zip
           ICCardManager/ICCardManager_Setup_${{ steps.version.outputs.VERSION }}.exe
+          ICCardManager/ICCardManager_${{ steps.version.outputs.VERSION }}.cdx.json
           ICCardManager/SHA256SUMS.txt
         if-no-files-found: error
         retention-days: 7
@@ -166,7 +176,7 @@ jobs:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    # GitHub Release の作成と ZIP・SHA256SUMS.txt の添付に contents: write が要る。最上位の read をこのジョブだけ広げる（Issue #2271）。
+    # GitHub Release の作成と配布物の添付に contents: write が要る。最上位の read をこのジョブだけ広げる（Issue #2271）。
     permissions:
       contents: write
 
@@ -199,6 +209,7 @@ jobs:
         files: |
           release-files/ICCardManager-${{ github.ref_name }}.zip
           release-files/ICCardManager_Setup_${{ needs.build-release.outputs.version }}.exe
+          release-files/ICCardManager_${{ needs.build-release.outputs.version }}.cdx.json
           release-files/SHA256SUMS.txt
         # 添付するファイルが見つからないときに、警告だけで Release を作らない
         fail_on_unmatched_files: true
