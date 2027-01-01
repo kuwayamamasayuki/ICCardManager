@@ -141,7 +141,7 @@ pwsh.exe -File ./tools/publish-release.ps1 -Version X.Y.Z
 - **公開の照合（Issue #2505）**: 添付ファイルは ZIP・インストーラー・`SHA256SUMS.txt` の 3 つちょうどで、GitHub に載っている中身のハッシュが一致しなければ公開しない。リポジトリの設定（immutable releases）が外れているときも公開しない
 - **来歴の証明（Issue #2506）**: 3 つのファイルが、そのタグのコミットから `release.yml` が GitHub のランナーで作ったものであることを `gh attestation verify` で検証する。失敗したら、`attest` ジョブの結果と、ファイルが差し替えられていないかを確かめる。検証を外して公開しない
 - **本文の上限は 125,000 文字**: 超えると `release-notes.ps1` が分類行と各項目の見出し行（行頭の `- `）だけに絞り、タグ時点の CHANGELOG へのリンクを添える。見出しだけでも超えるときは収まる分だけ載せて「ほか N 件」と示す。組み立ては `release-notes.ps1` の 1 か所にあるので、雛形（動作環境など）を変えるときはそこを直す
-- **GitHub Release の作成待ち**: `release.yml` はインストーラーの作成を含めて 15 分前後かかる。`publish-release.ps1` は既定で最大 3600 秒待つ（`-ReleaseWaitSeconds` で変更可）。待ち切れずに止まったら、Release の作成を確かめてから `-SkipTag` で再開する
+- **GitHub Release の作成待ち**: `release.yml` はインストーラーの作成を含めて 8 分前後かかる。`publish-release.ps1` は既定で最大 3600 秒待つ（`-ReleaseWaitSeconds` で変更可）。待ち切れずに止まったら、Release の作成を確かめてから `-SkipTag` で再開する
 - **CHANGELOG.md の `### Unreleased`**: `bump-version.ps1` は既存 `### Unreleased` セクションを検出すると、見出しを `### vX.Y.Z (date)` にリネームする。Unreleased に本文があればそれを正典として採用し、コミットメッセージからの自動生成エントリは破棄する（本文が空のときだけ自動生成を採用）。Unreleased が存在しない場合は「# 更新履歴」直後に新規セクションを挿入する従来挙動。
 
 ## CHANGELOG.md `### Unreleased` 運用ルール
