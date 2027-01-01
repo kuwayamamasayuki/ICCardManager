@@ -4,10 +4,16 @@
 # 開発マシンで検証・手動適用する運用。Dependabot は PR を作成するが、
 # マージは開発者が動作確認後に実施する。
 #
-# 戦略:
-# - セキュリティ更新（vulnerability alert 対応）は別ルートで開き、即座に対処
-# - 通常アップデートは週次で確認、意図せぬ破壊的変更を避けるため
-#   メジャーバージョンアップはデフォルトで無視
+# 戦略（Issue #2503）:
+# - メジャー更新の PR も作る。マージは CI と変更点を確かめてから行う
+# - ignore に update-types（version-update:semver-major 等）を使わない。名前に反して、NuGet では Dependabot が
+#   セキュリティ更新にもこの条件を当てる（dependabot-core の NuGetUpdater。他のエコシステムでは当てない）。
+#   修正版がメジャー更新にしか無い CVE-2026-142212 では、ジョブが「No updatable version found」とだけ残して成功で終わり、
+#   PR が作られなかった
+# - 上げないと決めたパッケージだけを、名前と版の範囲（versions）で指定し、直前のコメントに理由を書く。
+#   その範囲にしか修正版が無い脆弱性は PR にならないので、脆弱性スキャン（vulnerability-scan.yml）の失敗で気付く
+# - 監視対象は全 csproj。プロジェクトを足したら directories にも足す
+# これらは DependabotConfigConventionTests が検査する
 #
 # ロックファイル（Issue #2117）: CI は dotnet restore --locked-mode で復元する。Dependabot は更新した
 # プロジェクトのロックファイルしか書き換えないため、本体（src/ICCardManager）のパッケージを更新する PR では、
@@ -21,63 +27,47 @@
 version: 2
 
 updates:
-  # NuGet パッケージ（本体プロジェクト）
+  # NuGet パッケージ（全プロジェクト）
   - package-ecosystem: "nuget"
-    directory: "/ICCardManager/src/ICCardManager"
+    directories:
+      - "/ICCardManager/src/ICCardManager"
+      - "/ICCardManager/tests/ICCardManager.Tests"
+      - "/ICCardManager/tests/ICCardManager.UITests"
+      # インストーラーに同梱して利用者の PC に入る
+      - "/ICCardManager/tools/DebugDataViewer"
     schedule:
       interval: "weekly"
       day: "monday"
       time: "09:00"
       timezone: "Asia/Tokyo"
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 10
     labels:
       - "dependencies"
-      - "security"
     commit-message:
       prefix: "chore(deps)"
       include: "scope"
-    # メジャーバージョンアップは破壊的変更を含むため手動確認を必須とする
+    # 複数のプロジェクトが使う同じパッケージの更新を、パッケージごとに 1 つの PR にまとめる（版をそろえるため）。
+    # まとめるのは通常の更新だけで、セキュリティ更新はプロジェクトごとの PR になる
+    groups:
+      # 版をそろえて上げるものは、パッケージをまたいで 1 つの PR にする
+      microsoft-extensions:
+        patterns:
+          - "Microsoft.Extensions.*"
+      all-projects:
+        group-by: dependency-name
+        # NuGet では、先のグループに入ったパッケージも後のグループで処理され、PR が二重に作られる
+        exclude-patterns:
+          - "Microsoft.Extensions.*"
     ignore:
-      - dependency-name: "*"
-        update-types: ["version-update:semver-major"]
-
-  # NuGet パッケージ（テストプロジェクト）
-  - package-ecosystem: "nuget"
-    directory: "/ICCardManager/tests/ICCardManager.Tests"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-      time: "09:00"
-      timezone: "Asia/Tokyo"
-    open-pull-requests-limit: 3
-    labels:
-      - "dependencies"
-      - "tests"
-    commit-message:
-      prefix: "chore(deps-test)"
-      include: "scope"
-    ignore:
-      - dependency-name: "*"
-        update-types: ["version-update:semver-major"]
-
-  # NuGet パッケージ（UIテストプロジェクト）
-  - package-ecosystem: "nuget"
-    directory: "/ICCardManager/tests/ICCardManager.UITests"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-      time: "09:00"
-      timezone: "Asia/Tokyo"
-    open-pull-requests-limit: 3
-    labels:
-      - "dependencies"
-      - "tests"
-    commit-message:
-      prefix: "chore(deps-uitest)"
-      include: "scope"
-    ignore:
-      - dependency-name: "*"
-        update-types: ["version-update:semver-major"]
+      # 8.0 から商用利用が有償のライセンスに変わったため、7.x までにとどめる
+      - dependency-name: "FluentAssertions"
+        versions: [">= 8.0.0"]
+      # 6.0.4 では net48 のアセンブリの計装が効かず、カバレッジを計測できない（Issue #2166。ICCardManager.Tests.csproj）
+      - dependency-name: "coverlet.collector"
+        versions: [">= 4.0.0"]
+      # global.json の SDK（8.0）に版をそろえる（ICCardManager.csproj）。SDK を上げるときに範囲も上げる
+      - dependency-name: "Microsoft.CodeAnalysis.NetAnalyzers"
+        versions: [">= 9.0.0"]
 
   # GitHub Actions 本体（actions/checkout 等）
   - package-ecosystem: "github-actions"
