@@ -8,7 +8,7 @@ on:
   # 復元・ビルド・テスト・発行・ZIP 作成までを行い、GitHub Release の作成はタグの push に限る
   # （create-release ジョブの if:）。条件を外すと、手動実行がブランチ名のリリースを公開する。手動実行ではタグを ref に
   # 選べるため、ref だけで判定すると既存タグでの試走が公開済みの Release の ZIP を差し替える（event_name も見る）。
-  # 試走は main で行う（ZIP 名に github.ref_name を使うため、/ を含むブランチ名では ZIP 作成が失敗する）。
+  # 試走の ZIP の名前は ICCardManager-trial.zip になる（ブランチ名は / を含み得るので使わない）。
   workflow_dispatch:
 
 # GITHUB_TOKEN の権限は読み取りだけを最上位で宣言する（Issue #2271）。宣言が無いと既定の権限（リポジトリの設定
@@ -31,16 +31,15 @@ jobs:
   # create-release とは成果物（アーティファクト）だけを受け渡す。トークンはジョブ単位なので、ステップを分けても守れない。
   build-release:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     outputs:
       version: ${{ steps.version.outputs.VERSION }}
-      zip-sha256: ${{ steps.checksums.outputs.ZIP_SHA256 }}
 
     # タグ名は run: の中へ ${{ }} で直接書かず、環境変数で渡す（Issue #2271）。式はシェルが読む前にスクリプトの
     # 文字列へ埋め込まれるため、ref 名に使える $ ( ) ; ' " ` を含むタグ名が pwsh の式として実行され得る。
     # 環境変数ならシェルからは値としてしか見えない。with: の中（アクションの入力）は展開してよい。
     env:
-      REF_NAME: ${{ github.ref_name }}
+      REF_NAME: ${{ github.event_name == 'push' && github.ref_name || 'trial' }}
 
     defaults:
       run:
@@ -56,6 +55,22 @@ jobs:
       uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
       with:
         dotnet-version: ${{ env.DOTNET_VERSION }}
+
+    # タグの版と csproj の版が食い違ったまま進むと、名前と中身の版が違う配布物になる（タグ vX.Y.Z-rc1 は版 X.Y.Z とみなす）。
+    # 試走（REF_NAME が trial）では csproj の版を使う
+    - name: Resolve version
+      id: version
+      run: |
+        [xml]$csproj = Get-Content -Raw src/ICCardManager/ICCardManager.csproj
+        $version = "$($csproj.Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1)".Trim()
+        if ($env:REF_NAME -ne 'trial') {
+          if (($env:REF_NAME -replace '-.*$', '') -cne "v$version") {
+            throw "タグ $env:REF_NAME と ICCardManager.csproj の版 $version が一致しません"
+          }
+          $version = $env:REF_NAME.Substring(1)
+        }
+        [System.IO.File]::AppendAllText($env:GITHUB_OUTPUT, "VERSION=$version`n", (New-Object System.Text.UTF8Encoding($false)))
+      shell: pwsh
 
     - name: Restore dependencies
       run: dotnet restore --locked-mode
@@ -77,6 +92,16 @@ jobs:
       run: |
         Compress-Archive -Path ./publish/* -DestinationPath "ICCardManager-$env:REF_NAME.zip"
 
+    # インストーラーも CI で作る（Issue #2506）。道具は版と SHA-256 を固定して導入する（ランナーに入っている版は使わない）
+    - name: Build installer
+      run: |
+        $tools = ./tools/install-build-tools.ps1 -Directory (Join-Path $env:RUNNER_TEMP "build-tools")
+        $env:PATH = "$($tools.PandocDirectory);$env:PATH"
+        ./installer/build-installer.ps1 -Version $env:VERSION -IsccPath $tools.IsccPath -SofficePath $tools.SofficePath
+      env:
+        VERSION: ${{ steps.version.outputs.VERSION }}
+      shell: pwsh
+
     # 配布物の SHA-256 を sha256sum 互換の SHA256SUMS.txt に書き、Release に添付して本文にも載せる（Issue #2268）。
     # コード署名の証明書が無いため、配布の途中（共有フォルダー経由の受け渡し等）での差し替えを受け取った側が
     # Get-FileHash で照合して検出できるようにする。形式は tools/checksums.ps1 の 1 か所に置き、publish-release.ps1 が
@@ -85,18 +110,14 @@ jobs:
       id: checksums
       run: |
         . ./tools/checksums.ps1
-        $line = Get-Sha256SumLine -Path "ICCardManager-$env:REF_NAME.zip"
-        Write-Sha256SumsFile -Path $Sha256SumsFileName -Lines @($line)
-        Write-Host $line
-        # 出力ファイルへは符号化を明示して書く（>> はシェルの既定の符号化に従い、Windows PowerShell 5.1 では UTF-16 になる）
-        [System.IO.File]::AppendAllText($env:GITHUB_OUTPUT, "ZIP_SHA256=$($line.Substring(0, 64))`n", (New-Object System.Text.UTF8Encoding($false)))
-      shell: pwsh
-
-    - name: Extract version info
-      id: version
-      run: |
-        $version = $env:REF_NAME -replace '^v', ''
-        echo "VERSION=$version" >> $env:GITHUB_OUTPUT
+        $lines = @(
+          Get-Sha256SumLine -Path "ICCardManager-$env:REF_NAME.zip"
+          Get-Sha256SumLine -Path "installer/output/ICCardManager_Setup_$env:VERSION.exe"
+        )
+        Write-Sha256SumsFile -Path $Sha256SumsFileName -Lines $lines
+        $lines | Write-Host
+      env:
+        VERSION: ${{ steps.version.outputs.VERSION }}
       shell: pwsh
 
     # 試走（workflow_dispatch）でもここまで行い、受け渡しの手前までを確かめる
@@ -105,7 +126,8 @@ jobs:
       with:
         name: release-files
         path: |
-          ICCardManager/ICCardManager-${{ github.ref_name }}.zip
+          ICCardManager/ICCardManager-${{ env.REF_NAME }}.zip
+          ICCardManager/installer/output/ICCardManager_Setup_${{ steps.version.outputs.VERSION }}.exe
           ICCardManager/SHA256SUMS.txt
         if-no-files-found: error
         retention-days: 7

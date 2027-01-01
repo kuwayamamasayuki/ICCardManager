@@ -1,10 +1,17 @@
 ﻿# ICCardManager インストーラービルドスクリプト
-# 使用方法: .\build-installer.ps1 [-SkipBuild] [-Version "1.0.0"]
+# 使用方法: .\build-installer.ps1 [-SkipBuild] [-SkipManuals] [-Version "1.0.0"]
+#   -SkipManuals: マニュアルを変換せず、今ある .docx / .pdf をそのまま同梱する（手元での動作確認用。配布しないこと）
+#   -IsccPath / -SofficePath: 道具の場所を指定する（release.yml が tools/install-build-tools.ps1 の導入先を渡す。Issue #2506）
+#
+# 配布するインストーラーは release.yml が作る（Issue #2506）。手元で作ったものは動作確認にだけ使う
 # バージョンを指定しない場合、csprojファイルから自動的に読み取ります
 
 param(
     [switch]$SkipBuild,
-    [string]$Version = ""
+    [switch]$SkipManuals,
+    [string]$Version = "",
+    [string]$IsccPath = "",
+    [string]$SofficePath = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -53,9 +60,8 @@ Write-Host ""
 
 # Step 1: Inno Setup の確認
 Write-Host "[1/9] Inno Setup の確認..." -ForegroundColor Yellow
-$IsccPath = $null
 foreach ($path in $InnoSetupPaths) {
-    if (Test-Path $path) {
+    if (-not $IsccPath -and (Test-Path $path)) {
         $IsccPath = $path
         break
     }
@@ -97,11 +103,11 @@ if (-not $SkipBuild) {
         if (Test-Path "bin") { Remove-Item -Recurse -Force "bin" }
 
         # 復元
-        dotnet restore -v q
+        dotnet restore --locked-mode -v q
         if ($LASTEXITCODE -ne 0) { throw "復元に失敗しました" }
 
         # 発行（.NET Framework 4.8 x86）
-        dotnet publish -c Release -o $PublishDir -v q
+        dotnet publish --no-restore -c Release -o $PublishDir -v q
         if ($LASTEXITCODE -ne 0) { throw "ビルドに失敗しました" }
 
         Write-Host "  ビルド完了: $PublishDir" -ForegroundColor Green
@@ -136,11 +142,11 @@ if (-not $SkipBuild) {
         if (Test-Path "bin") { Remove-Item -Recurse -Force "bin" }
 
         # 復元
-        dotnet restore -v q
+        dotnet restore --locked-mode -v q
         if ($LASTEXITCODE -ne 0) { throw "復元に失敗しました" }
 
         # 発行（.NET Framework 4.8 x86）
-        dotnet publish -c Release -o $DebugToolPublishDir -v q
+        dotnet publish --no-restore -c Release -o $DebugToolPublishDir -v q
         if ($LASTEXITCODE -ne 0) { throw "ビルドに失敗しました" }
 
         Write-Host "  DebugDataViewer ビルド完了: $DebugToolPublishDir" -ForegroundColor Green
@@ -270,29 +276,17 @@ Write-Host "[7/9] マニュアルの変換（docx形式）..." -ForegroundColor 
 $ManualDir = Join-Path $ProjectRoot "docs\manual"
 $ConvertDocxScript = Join-Path $ManualDir "convert-to-docx.ps1"
 
-# pandocがインストールされているか確認
-$PandocPath = Get-Command pandoc -ErrorAction SilentlyContinue
-if (-not $PandocPath) {
-    Write-Host "  警告: pandocがインストールされていません。マニュアル変換をスキップします。" -ForegroundColor Yellow
-    Write-Host "  インストール: winget install pandoc または https://pandoc.org/installing.html" -ForegroundColor Yellow
-} elseif (-not (Test-Path $ConvertDocxScript)) {
-    Write-Host "  警告: 変換スクリプトが見つかりません: $ConvertDocxScript" -ForegroundColor Yellow
+# 変換に失敗したら止める（Issue #2506）。警告だけで続けていた頃は、pandoc の無い PC で作ったインストーラーに、
+# 以前の版のときに作った .docx / .pdf が黙って入っていた
+if ($SkipManuals) {
+    Write-Host "  警告: -SkipManuals のため、今ある .docx / .pdf をそのまま同梱します。配布しないでください。" -ForegroundColor Yellow
 } else {
-    # Issue #643: .mdが.docxより新しい場合に変換
-    # -Force: リリースビルドでは常に再変換（古い.docxの残存を防止）
-    # -Version: .csprojのバージョンを.docxに注入（Issue #789）
+    # -Force: 常に再変換（古い.docxの残存を防止） / -Version: .csprojのバージョンを.docxに注入（Issue #789）
     Push-Location $ManualDir
     try {
         & $ConvertDocxScript -NoMermaid -Force -Version $Version
-        if ($LASTEXITCODE -eq 0) {
-            Write-Host "  docx変換完了" -ForegroundColor Green
-        } else {
-            Write-Host "  警告: docx変換でエラーが発生しました（ビルドは続行）" -ForegroundColor Yellow
-        }
-    }
-    catch {
-        Write-Host "  警告: docx変換中に例外が発生しました: $_" -ForegroundColor Yellow
-        Write-Host "  ビルドは続行します" -ForegroundColor Yellow
+        if ($LASTEXITCODE -ne 0) { throw "マニュアルの docx 変換に失敗しました。動作確認だけなら -SkipManuals を付けてください" }
+        Write-Host "  docx変換完了" -ForegroundColor Green
     }
     finally {
         Pop-Location
@@ -304,23 +298,12 @@ Write-Host ""
 Write-Host "[8/9] マニュアルの変換（PDF形式）..." -ForegroundColor Yellow
 
 $ConvertPdfScript = Join-Path $ManualDir "convert-to-pdf.ps1"
-
-if (-not (Test-Path $ConvertPdfScript)) {
-    Write-Host "  警告: PDF変換スクリプトが見つかりません: $ConvertPdfScript" -ForegroundColor Yellow
-} else {
-    # PDF変換にはMicrosoft Wordと.docxファイルが必要（.docxが.pdfより新しい場合に変換）
+if (-not $SkipManuals) {
     Push-Location $ManualDir
     try {
-        & $ConvertPdfScript
-        if ($LASTEXITCODE -eq 0) {
-            Write-Host "  PDF変換完了" -ForegroundColor Green
-        } else {
-            Write-Host "  警告: PDF変換でエラーが発生しました（ビルドは続行）" -ForegroundColor Yellow
-        }
-    }
-    catch {
-        Write-Host "  警告: PDF変換中に例外が発生しました: $_" -ForegroundColor Yellow
-        Write-Host "  ビルドは続行します" -ForegroundColor Yellow
+        & $ConvertPdfScript -Force -SofficePath $SofficePath
+        if ($LASTEXITCODE -ne 0) { throw "マニュアルの PDF 変換に失敗しました。動作確認だけなら -SkipManuals を付けてください" }
+        Write-Host "  PDF変換完了" -ForegroundColor Green
     }
     finally {
         Pop-Location

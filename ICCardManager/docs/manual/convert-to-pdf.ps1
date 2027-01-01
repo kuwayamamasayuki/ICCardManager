@@ -1,15 +1,16 @@
-﻿# マニュアル PDF変換スクリプト（Word経由）
+﻿# マニュアル PDF変換スクリプト（Word または LibreOffice 経由）
 # 使用方法:
 #   .\convert-to-pdf.ps1                      # 全マニュアルを変換（更新があるもののみ）
 #   .\convert-to-pdf.ps1 -Force               # 全マニュアルを強制変換
 #   .\convert-to-pdf.ps1 -Target user         # ユーザーマニュアルのみ変換
 #   .\convert-to-pdf.ps1 -Target user-summary # ユーザーマニュアル概要版のみ変換
 #   .\convert-to-pdf.ps1 -Target it           # IT担当者ガイドのみ変換
+#   .\convert-to-pdf.ps1 -SofficePath <soffice.com のパス>  # Word の代わりに LibreOffice で変換（CI 用。Issue #2506）
 # 前提条件:
-#   1. Microsoft Word がインストールされていること（Microsoft 365 等）
+#   1. Microsoft Word がインストールされていること（Microsoft 365 等）。-SofficePath を渡すときは不要
 #   2. .docx ファイルが生成済みであること（.\convert-to-docx.ps1 を先に実行）
 # 処理フロー:
-#   .md → .docx（convert-to-docx.ps1）→ .pdf（本スクリプト / Word COM）
+#   .md → .docx（convert-to-docx.ps1）→ .pdf（本スクリプト / Word COM または LibreOffice）
 # 終了コード:
 #   0 = すべて変換またはスキップ（.pdf が最新）
 #   1 = 変換元の .docx が無い・Word が無い・変換に失敗した、のいずれかがあった
@@ -20,7 +21,8 @@
 param(
     [ValidateSet("all", "intro", "user", "user-summary", "admin", "quickstart", "it", "dev")]
     [string]$Target = "all",
-    [switch]$Force
+    [switch]$Force,
+    [string]$SofficePath = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -38,7 +40,7 @@ if ($Target -ne "all") {
 }
 
 Write-Host "======================================" -ForegroundColor Cyan
-Write-Host " マニュアル PDF変換（Word経由）" -ForegroundColor Cyan
+Write-Host " マニュアル PDF変換" -ForegroundColor Cyan
 Write-Host "======================================" -ForegroundColor Cyan
 Write-Host ""
 
@@ -86,7 +88,22 @@ foreach ($Manual in $Manuals) {
 }
 
 # 2. 変換（対象があるときだけ Word を起動する）
-if ($Pending.Count -gt 0) {
+if ($Pending.Count -gt 0 -and -not [string]::IsNullOrEmpty($SofficePath)) {
+    # LibreOffice（Word の無い CI 用。Issue #2506）。soffice は失敗しても終了コード 0 を返すことがあるので、
+    # 出力ファイルが新しく作られたことを成功の根拠にする
+    foreach ($Manual in $Pending) {
+        $OutputPath = Join-Path $ScriptDir $Manual.Pdf
+        Write-Host "[$($Manual.Name)] 変換中（LibreOffice）..." -ForegroundColor Yellow
+        Remove-Item -LiteralPath $OutputPath -ErrorAction SilentlyContinue
+        & $SofficePath --headless --norestore --convert-to pdf --outdir $ScriptDir (Join-Path $ScriptDir $Manual.Docx) | Out-Host
+        if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $OutputPath)) {
+            $ConvertedCount++
+        } else {
+            Write-Host "  エラー: 変換に失敗しました（終了コード $LASTEXITCODE）" -ForegroundColor Red
+            $ErrorCount++
+        }
+    }
+} elseif ($Pending.Count -gt 0) {
     Write-Host ""
     Write-Host "[準備] Microsoft Wordの確認..." -ForegroundColor Yellow
     $Word = $null
