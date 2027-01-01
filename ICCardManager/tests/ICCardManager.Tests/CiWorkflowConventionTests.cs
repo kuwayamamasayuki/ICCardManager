@@ -1508,6 +1508,59 @@ jobs:
     }
 
     /// <summary>
+    /// 脆弱性スキャンのステップが <c>check-vulnerable-packages.ps1</c> をそのまま実行し、失敗を握りつぶさないこと（Issue #2501）。
+    /// 判定を表の文字列への正規表現に戻す・<c>continue-on-error</c> や <c>if:</c> を付けると、脆弱性を表示しながら成功で終わる。
+    /// </summary>
+    [Fact]
+    public void 脆弱性スキャンは判定のスクリプトの失敗をそのままジョブの失敗にすること()
+    {
+        var root = LoadWorkflow(File.ReadAllText(Path.Combine(WorkflowsDirectory, "vulnerability-scan.yml")));
+
+        var job = WorkflowJobs(root).Should().ContainSingle().Subject.Node.Should().BeOfType<YamlMappingNode>().Subject;
+        Child(job, "if").Should().BeNull("スキップされたジョブは合格として扱われる");
+        Child(job, "continue-on-error").Should().BeNull();
+        AllScalars(Child(job, "defaults")!).Should().Equal(new[] { "run", "working-directory", "ICCardManager" }, "スクリプトの相対パスの起点");
+
+        var step = WorkflowSteps(root)
+            .Where(s => s.Children.Any(c => c.Value is YamlScalarNode v && (v.Value ?? "").Contains("check-vulnerable-packages.ps1")))
+            .Should().ContainSingle().Subject;
+        step.Children.Select(c => KeyText(c.Key)).Should().BeEquivalentTo(new[] { "name", "shell", "run" },
+            "if: / continue-on-error: / env: 等を足すと、検査されない・失敗が無視される経路ができる");
+        ((YamlScalarNode)Child(step, "run")!).Value!.Trim().Should().Be("./tools/check-vulnerable-packages.ps1",
+            "後ろに別のコマンドを続けたり引数を渡したりすると、判定の終了コードがジョブに届かない・別の入力を判定する");
+        ((YamlScalarNode)Child(step, "shell")!).Value.Should().Be("pwsh");
+    }
+
+    /// <summary>
+    /// 依存を変える PR でも main への push と同じ条件で脆弱性スキャンが動くこと（Issue #2501）。
+    /// </summary>
+    [Fact]
+    public void 脆弱性スキャンは依存を変えるPRとpushと週次で動くこと()
+    {
+        var root = LoadWorkflow(File.ReadAllText(Path.Combine(WorkflowsDirectory, "vulnerability-scan.yml")));
+        var on = (YamlMappingNode)Child(root, "on")!;
+
+        Child(on, "schedule").Should().NotBeNull("新しく公開された脆弱性は、依存を変えなくても現れる");
+        foreach (var trigger in new[] { "push", "pull_request" })
+        {
+            var settings = Child(on, trigger).Should().BeOfType<YamlMappingNode>($"{trigger} で動く").Subject;
+            settings.Children.Select(c => KeyText(c.Key)).Should().BeEquivalentTo(new[] { "branches", "paths" });
+            AllScalars(Child(settings, "branches")!).Should().Equal("main");
+            AllScalars(Child(settings, "paths")!).Should().BeEquivalentTo(
+                new[]
+                {
+                    "ICCardManager/**/*.csproj",
+                    "ICCardManager/**/packages.lock.json",
+                    "ICCardManager/Directory.Build.*",
+                    "ICCardManager/nuget.config",
+                    "ICCardManager/tools/check-vulnerable-packages.ps1",
+                    ".github/workflows/vulnerability-scan.yml",
+                },
+                "依存と取得元・判定のどれを変えても、main に入る前に調べる");
+        }
+    }
+
+    /// <summary>
     /// ワークフローを構文木として読む。YAML として読めない・文書が 1 つでない・最上位が対応表でないときは例外にする（fail-closed）。
     /// エイリアス（<c>*name</c>）は参照先のノードへ解決される。重複したキーも例外になる。
     /// </summary>

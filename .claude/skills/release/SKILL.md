@@ -21,14 +21,14 @@ Phase 1 を開始する前に、依存パッケージの既知 CVE を必ず確�
 
 ```bash
 # 作業ディレクトリ: ICCardManager
-"/mnt/c/Program Files/dotnet/dotnet.exe" restore
-"/mnt/c/Program Files/dotnet/dotnet.exe" list package --vulnerable --include-transitive
+"/mnt/c/Program Files/dotnet/dotnet.exe" restore --locked-mode && pwsh.exe -File ./tools/check-vulnerable-packages.ps1; echo "終了コード: $?"
 ```
 
 ### 判定基準
 | 結果 | 対応 |
 |------|------|
-| `No vulnerable packages` | リリース続行 |
+| 終了コード 0（既知の脆弱性を持つパッケージはありません） | リリース続行 |
+| 終了コード 2（判定できない）、または復元の失敗（スキャンは実行されない） | **リリース保留**。表示された理由（復元・nuget.org への接続等）を直して再実行する |
 | Critical / High 検出 | **リリース保留**。修正版にアップグレードしてから再開（[開発者ガイド §5.7](../../../ICCardManager/docs/manual/開発者ガイド.md) 参照） |
 | Moderate / Low 検出 | リリースノートに記載、計画的対応 |
 
