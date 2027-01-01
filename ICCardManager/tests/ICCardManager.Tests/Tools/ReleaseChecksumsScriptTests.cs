@@ -287,19 +287,36 @@ namespace ICCardManager.Tests.Tools
             var names = steps.Select(s => Scalar(s, "name")).ToList();
             var zipIndex = names.IndexOf("Create ZIP");
             var checksumIndex = names.IndexOf("Create checksums");
-            var releaseIndex = names.IndexOf("Create Release");
+            var uploadIndex = names.IndexOf("Upload release files");
 
             zipIndex.Should().BeGreaterThan(0);
             checksumIndex.Should().BeGreaterThan(zipIndex, "ZIP を作ったあとにハッシュを求める");
-            releaseIndex.Should().BeGreaterThan(checksumIndex, "ハッシュを添付するのは Release を作るステップ");
-            Scalar(steps[checksumIndex], "id").Should().Be("checksums", "本文はこの id の出力を参照する");
+            uploadIndex.Should().BeGreaterThan(checksumIndex, "ハッシュを求めたあとに受け渡す");
+            Scalar(steps[checksumIndex], "id").Should().Be("checksums", "ジョブの出力はこの id の出力を参照する");
 
-            var with = (YamlMappingNode)Child(steps[releaseIndex], "with");
-            var files = Scalar(with, "files")!;
-            files.Split('\n').Select(l => l.Trim()).Should().Contain("ICCardManager/SHA256SUMS.txt",
-                "作業ディレクトリ ICCardManager に書いた SHA256SUMS.txt を Release に添付する");
+            // ビルドと Release の作成は別のジョブで、成果物はアーティファクト、ハッシュはジョブの出力で受け渡す（Issue #2504）
+            var upload = (YamlMappingNode)Child(steps[uploadIndex], "with");
+            Lines(Scalar(upload, "path")!).Should().Equal(
+                new[] { "ICCardManager/ICCardManager-${{ github.ref_name }}.zip", "ICCardManager/SHA256SUMS.txt" },
+                "作業ディレクトリ ICCardManager に書いたファイルを、リポジトリのルートからのパスで渡す");
+            Scalar(upload, "if-no-files-found").Should().Be("error");
+            Scalar((YamlMappingNode)Child(ReleaseJob("build-release"), "outputs"), "zip-sha256")
+                .Should().Be("${{ steps.checksums.outputs.ZIP_SHA256 }}");
+
+            Scalar(ReleaseJob("create-release"), "needs").Should().Be("build-release");
+            var releaseSteps = ReleaseSteps("create-release");
+            releaseSteps.Select(s => Scalar(s, "name")).Should().Equal("Download release files", "Create Release");
+            var download = (YamlMappingNode)Child(releaseSteps[0], "with");
+            Scalar(download, "name").Should().Be(Scalar(upload, "name"), "渡した名前と受け取る名前が違うと、タグを打った後に失敗する");
+
+            var with = (YamlMappingNode)Child(releaseSteps[1], "with");
+            var folder = Scalar(download, "path");
+            Lines(Scalar(with, "files")!).Should().Equal(
+                new[] { folder + "/ICCardManager-${{ github.ref_name }}.zip", folder + "/SHA256SUMS.txt" },
+                "受け取ったファイルをすべて Release に添付する");
+            Scalar(with, "fail_on_unmatched_files").Should().Be("true");
             var body = Scalar(with, "body")!;
-            body.Should().Contain("${{ steps.checksums.outputs.ZIP_SHA256 }}  ICCardManager-${{ github.ref_name }}.zip");
+            body.Should().Contain("${{ needs.build-release.outputs.zip-sha256 }}  ICCardManager-${{ github.ref_name }}.zip");
             body.Should().Contain("Get-FileHash -Algorithm SHA256");
         }
 
@@ -460,14 +477,19 @@ namespace ICCardManager.Tests.Tools
                 ". " + Q(ChecksumsScriptPath) + "\n" +
                 command);
 
-        private static YamlMappingNode[] ReleaseSteps()
+        private static string[] Lines(string text) =>
+            text.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToArray();
+
+        private static YamlMappingNode ReleaseJob(string name)
         {
             var stream = new YamlStream();
             stream.Load(new StringReader(File.ReadAllText(ReleaseWorkflowPath, Encoding.UTF8)));
             var root = (YamlMappingNode)stream.Documents.Single().RootNode;
-            var job = (YamlMappingNode)Child((YamlMappingNode)Child(root, "jobs"), "build-release");
-            return ((YamlSequenceNode)Child(job, "steps")).Children.Cast<YamlMappingNode>().ToArray();
+            return (YamlMappingNode)Child((YamlMappingNode)Child(root, "jobs"), name);
         }
+
+        private static YamlMappingNode[] ReleaseSteps(string job = "build-release") =>
+            ((YamlSequenceNode)Child(ReleaseJob(job), "steps")).Children.Cast<YamlMappingNode>().ToArray();
 
         private static string ReleaseStepRun(string stepName)
         {

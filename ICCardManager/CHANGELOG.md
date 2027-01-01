@@ -8,6 +8,9 @@
   - 判定を `tools/check-vulnerable-packages.ps1` に切り出し、表の文字列ではなく `--format json` の構造を読む。復元していない・プロジェクトが 0 件・脆弱性の情報を持つ nuget.org を調べていない・JSON を読めないときは「脆弱性なし」とせず失敗にする（フォルダーの取得元だけを調べると、脆弱なパッケージがあっても空の結果と終了コード 0 が返ることを実測した）
   - 週次・main への push・手動に加え、依存（csproj・ロックファイル・`Directory.Build.*`・`nuget.config`）を変える PR でも実行する。リリース前のチェックも同じスクリプトにそろえた
   - 推移的依存に脆弱性が見つかったときの直し方を開発者ガイド §5.7 に追記。07_テスト設計書に UT-153 を追加。単体テスト +20（`Tools/CheckVulnerablePackagesScriptTests` 18 件を新設、`CiWorkflowConventionTests` 35→37）で 10,866→10,886、合計 11,147→11,167
+- Issue #2504 `release.yml` を、ビルド・テスト・発行を行う読み取りだけのジョブと、GitHub Release を作るだけの書き込みのジョブに分けた。NuGet パッケージのビルド用スクリプトやテストのコードが、リポジトリに書き込めるトークンと同じジョブで動かないようにするため
+  - 全ワークフローの `actions/checkout` に `persist-credentials: false` を付けた。アクションの commit SHA での固定を、リポジトリ設定でも必須にした
+  - 開発者ガイド §5.9 に規約を追加。07_テスト設計書に UT-157 を追加。単体テスト +16（`CiWorkflowConventionTests` 38→54）で 10,924→10,940、合計 11,205→11,221
 
 **CI・開発環境**
 - Issue #2502 main のルールセットに PR 必須（承認数 0）と CI 必須（`ci-result`）を追加した。これまでは削除と強制 push の禁止だけで、CI が失敗した PR もマージできた（直近 200 件に 3 件）
