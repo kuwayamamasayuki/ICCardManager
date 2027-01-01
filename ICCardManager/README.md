@@ -171,7 +171,7 @@ dotnet publish src/ICCardManager/ICCardManager.csproj -c Release
 
 ### インストーラーのビルド
 
-配布用インストーラーを作成できます。
+手元で動作を確かめるためのインストーラーを作成できます。配布するインストーラーは、リリース時に GitHub Actions が作ります（`docs/DISTRIBUTION.md`）。
 
 #### 前提条件
 
