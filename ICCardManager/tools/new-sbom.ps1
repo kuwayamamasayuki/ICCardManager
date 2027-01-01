@@ -2,7 +2,8 @@
 # 使用方法: tools/new-sbom.ps1 -Version 2.17.0 -OutputPath ICCardManager_2.17.0.cdx.json [-PublishDirectory publish]
 #   先に dotnet restore と、publish フォルダー（DebugDataViewer の Tools を含む）の作成を済ませておく（release.yml が行う）
 #
-# 部品は、本体と DebugDataViewer の依存（NuGet の復元の結果）から CycloneDX のツールで書き出し、NuGet 管理外の felicalib.dll を足す。
+# 部品は、本体と DebugDataViewer の依存（NuGet の復元の結果）から CycloneDX のツールで書き出し、NuGet 管理外の felicalib.dll と、
+# SQLite.Interop.dll に埋め込まれた SQLite 本体（脆弱性は NuGet パッケージではなく本体の版で公表される）を足す。
 # 突き合わせは名前ではなく中身で行う。配布する DLL は、一覧にある部品のその版の NuGet パッケージにあるファイルと一致しなければならない。
 # 一覧に無い DLL・版の違う DLL・DLL を配布していない部品があれば失敗する（誤った一覧を公開しない）。
 #
@@ -28,6 +29,8 @@ $CycloneDxTool = @{
 $BuildOnlyPackages = @("Microsoft.NETFramework.ReferenceAssemblies")
 # それ自体は DLL を持たず、ほかのパッケージを束ねるだけのパッケージ。脆弱性はこの名前で公表され得るので、一覧には残す
 $MetaPackages = @("System.Data.SQLite.Core")
+# SQLite 本体の部品の名前。SQLite.Interop.dll の中にあるので、DLL としてはパッケージ（Stub.System.Data.SQLite.…）と突き合わせる
+$SqliteName = "SQLite"
 # 自分たちで作る実行ファイル
 $OwnFiles = @("ICCardManager.exe", "DebugDataViewer.exe")
 
@@ -79,6 +82,47 @@ function New-FelicalibComponent {
     }
 }
 
+# SQLite.Interop.dll に埋め込まれた SQLite 本体の部品。版は、配布する DLL の中の文字列（sqlite3_version）から読む
+function New-SqliteComponent {
+    param([Parameter(Mandatory = $true)][string]$PublishDirectory)
+    $dlls = @(Get-ChildItem -LiteralPath $PublishDirectory -Recurse -File -Filter "SQLite.Interop.dll")
+    if ($dlls.Count -eq 0) { throw "SQLite.Interop.dll が配布するフォルダーにありません（$PublishDirectory）" }
+    $versions = @(foreach ($dll in $dlls) {
+        $text = [System.Text.Encoding]::GetEncoding(28591).GetString([System.IO.File]::ReadAllBytes($dll.FullName))
+        $found = @([regex]::Matches($text, "(?<![\d.])(3\.\d+\.\d+)\x00") | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
+        if ($found.Count -ne 1) { throw "SQLite の版を $($dll.FullName) から読み取れません（候補 $($found.Count) 件）" }
+        $found[0]
+    }) | Select-Object -Unique
+    if (@($versions).Count -ne 1) { throw "配布する SQLite.Interop.dll の SQLite の版がそろっていません: $($versions -join ', ')" }
+    $version = @($versions)[0]
+    return [PSCustomObject]@{
+        type = "library"
+        'bom-ref' = "pkg:generic/sqlite@$version"
+        name = $SqliteName
+        version = $version
+        description = "SQLite library embedded in SQLite.Interop.dll (System.Data.SQLite)."
+        scope = "required"
+        licenses = @([PSCustomObject]@{ license = [PSCustomObject]@{ id = "blessing" } })
+        cpe = "cpe:2.3:a:sqlite:sqlite:${version}:*:*:*:*:*:*:*"
+        purl = "pkg:generic/sqlite@$version"
+        externalReferences = @([PSCustomObject]@{ url = "https://www.sqlite.org/"; type = "website" })
+    }
+}
+
+# NuGet のツールが書き出さない部品を、依存元（bom-ref）の依存として足す
+function Add-SbomComponent {
+    param(
+        [Parameter(Mandatory = $true)]$Sbom,
+        [Parameter(Mandatory = $true)]$Component,
+        [Parameter(Mandatory = $true)][string]$Parent
+    )
+    $parentRow = @($Sbom.dependencies | Where-Object { $_.ref -eq $Parent })
+    if ($parentRow.Count -ne 1) { throw "$($Component.name) の依存元が SBOM にありません: $Parent" }
+    $Sbom.components = @($Sbom.components) + $Component
+    $parentRow[0].dependsOn = @($parentRow[0].dependsOn) + $Component.'bom-ref'
+    $Sbom.dependencies = @($Sbom.dependencies) + [PSCustomObject]@{ ref = $Component.'bom-ref'; dependsOn = @() }
+}
+
 # 配布するフォルダーの exe・dll と SBOM の食い違いを文章の配列で返す（空なら一致）
 function Get-SbomProblems {
     param(
@@ -102,7 +146,7 @@ function Get-SbomProblems {
                 if (-not $providers.ContainsKey($key)) { $providers[$key] = @() }
                 $providers[$key] += $component.name
             }
-        } else {
+        } elseif ($component.name -ne $SqliteName) {
             $providers["$($component.name.ToLowerInvariant()).dll|$($component.hashes[0].content)"] = @($component.name)
         }
     }
@@ -123,11 +167,24 @@ function Get-SbomProblems {
         }
     }
     foreach ($component in $Sbom.components) {
-        if (-not $used.ContainsKey($component.name) -and $MetaPackages -notcontains $component.name) {
+        if (-not $used.ContainsKey($component.name) -and $MetaPackages -notcontains $component.name -and $component.name -ne $SqliteName) {
             $problems.Add("$($component.name) $($component.version): SBOM にありますが、DLL を配布していません")
         }
     }
     return , $problems.ToArray()
+}
+
+# 食い違いがあれば失敗する（誤った一覧を公開しない）
+function Assert-SbomMatchesPublish {
+    param(
+        [Parameter(Mandatory = $true)]$Sbom,
+        [Parameter(Mandatory = $true)][string]$PublishDirectory,
+        [Parameter(Mandatory = $true)][string]$PackagesDirectory
+    )
+    $problems = Get-SbomProblems -Sbom $Sbom -PublishDirectory $PublishDirectory -PackagesDirectory $PackagesDirectory
+    if ($problems.Count -gt 0) {
+        throw "SBOM が配布する DLL と一致しません:`n" + (($problems | ForEach-Object { "  - $_" }) -join "`n")
+    }
 }
 
 # 関数だけを読み込むとき（テスト）は、出力先を渡さない
@@ -156,17 +213,14 @@ try {
     })
     $sbom = Merge-Sbom -Sboms $sboms
 
-    $felicalib = New-FelicalibComponent -DllPath (Join-Path $projectRoot "src\ICCardManager\felicalib.dll")
-    $sbom.components = @($sbom.components) + $felicalib
-    ($sbom.dependencies | Where-Object { $_.ref -eq $sbom.metadata.component.'bom-ref' }).dependsOn += $felicalib.'bom-ref'
-    $sbom.dependencies = @($sbom.dependencies) + [PSCustomObject]@{ ref = $felicalib.'bom-ref'; dependsOn = @() }
+    Add-SbomComponent -Sbom $sbom -Parent $sbom.metadata.component.'bom-ref' `
+        -Component (New-FelicalibComponent -DllPath (Join-Path $projectRoot "src\ICCardManager\felicalib.dll"))
+    $sqliteParent = @($sbom.components | Where-Object { $_.name -eq "Stub.System.Data.SQLite.Core.NetFramework" })[0].'bom-ref'
+    Add-SbomComponent -Sbom $sbom -Parent $sqliteParent -Component (New-SqliteComponent -PublishDirectory $PublishDirectory)
 
     $assets = [System.IO.File]::ReadAllText((Join-Path $projectRoot "src\ICCardManager\obj\project.assets.json")) | ConvertFrom-Json
     $packagesDirectory = @($assets.packageFolders.PSObject.Properties.Name)[0]
-    $problems = Get-SbomProblems -Sbom $sbom -PublishDirectory $PublishDirectory -PackagesDirectory $packagesDirectory
-    if ($problems.Count -gt 0) {
-        throw "SBOM が配布する DLL と一致しません:`n" + (($problems | ForEach-Object { "  - $_" }) -join "`n")
-    }
+    Assert-SbomMatchesPublish -Sbom $sbom -PublishDirectory $PublishDirectory -PackagesDirectory $packagesDirectory
 
     $output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath)
     [System.IO.File]::WriteAllText($output, ($sbom | ConvertTo-Json -Depth 100) + "`n", (New-Object System.Text.UTF8Encoding($false)))

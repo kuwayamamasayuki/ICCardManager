@@ -101,7 +101,7 @@ namespace ICCardManager.Tests.Tools
         [Fact]
         public void 統合_部品と依存の和集合にし_ビルドのときだけ使うパッケージを除く()
         {
-            var main = Sbom("App@1", new[] { "Lib.A@1.0.0", "Microsoft.NETFramework.ReferenceAssemblies.net48@1.0.3" }, "Lib.A@1.0.0");
+            var main = Sbom("App@1", new[] { "Lib.A@1.0.0", "Microsoft.NETFramework.ReferenceAssemblies.net48@1.0.3" }, "Lib.A@1.0.0", "Microsoft.NETFramework.ReferenceAssemblies.net48@1.0.3");
             var viewer = Sbom("App@1", new[] { "Lib.A@1.0.0", "Lib.B@2.0.0" }, "Lib.B@2.0.0");
 
             var result = Run("ConvertTo-Json -Compress -Depth 9 (Merge-Sbom -Sboms @((" + Q(main) + " | ConvertFrom-Json), (" + Q(viewer) + " | ConvertFrom-Json)))");
@@ -110,8 +110,9 @@ namespace ICCardManager.Tests.Tools
             using var doc = JsonDocument.Parse(result.StdOut);
             doc.RootElement.GetProperty("components").EnumerateArray().Select(c => c.GetProperty("name").GetString())
                 .Should().Equal("Lib.A", "Lib.B");
-            var root = doc.RootElement.GetProperty("dependencies").EnumerateArray().Should().ContainSingle().Subject;
-            root.GetProperty("dependsOn").EnumerateArray().Select(d => d.GetString())
+            var rows = doc.RootElement.GetProperty("dependencies").EnumerateArray().ToList();
+            rows.Select(r => r.GetProperty("ref").GetString()).Should().Equal("App@1", "pkg:nuget/Lib.A@1.0.0", "pkg:nuget/Lib.B@2.0.0");
+            rows[0].GetProperty("dependsOn").EnumerateArray().Select(d => d.GetString())
                 .Should().Equal("pkg:nuget/Lib.A@1.0.0", "pkg:nuget/Lib.B@2.0.0");
         }
 
@@ -134,27 +135,85 @@ namespace ICCardManager.Tests.Tools
             result.StdOut.Trim().Should().MatchRegex(@"^(\d+\.\d+\.\d+) https://github\.com/CycloneDX/cyclonedx-dotnet/releases/download/v\1/CycloneDX\.\1\.nupkg [0-9a-f]{64}$");
         }
 
+        /// <summary>SQLite の脆弱性は本体の版で公表されるので、NuGet パッケージの版（1.0.x）だけでは調べられない。</summary>
+        [Fact]
+        public void SQLiteの部品は_配布するDLLに埋め込まれた本体の版を持つ()
+        {
+            var interop = Directory.GetFiles(AppDomain.CurrentDomain.BaseDirectory, "SQLite.Interop.dll", SearchOption.AllDirectories);
+            interop.Should().NotBeEmpty();
+            Directory.CreateDirectory(Path.Combine(Publish, "x86"));
+            File.Copy(interop[0], Path.Combine(Publish, "x86", "SQLite.Interop.dll"));
+
+            var result = Run("ConvertTo-Json -Compress -Depth 9 (New-SqliteComponent -PublishDirectory " + Q(Publish) + ")");
+
+            result.ExitCode.Should().Be(0, result.StdErr);
+            using var doc = JsonDocument.Parse(result.StdOut);
+            var version = System.Data.SQLite.SQLiteConnection.SQLiteVersion;
+            doc.RootElement.GetProperty("name").GetString().Should().Be("SQLite");
+            doc.RootElement.GetProperty("version").GetString().Should().Be(version, "実際に読み込まれる SQLite の版と一致する");
+            doc.RootElement.GetProperty("cpe").GetString().Should().Contain(":sqlite:sqlite:" + version + ":");
+        }
+
+        [Theory]
+        [InlineData(null, null, "配布するフォルダーにありません")]
+        [InlineData("\0no version\0", null, "読み取れません")]
+        [InlineData("\03.46.1\0", "\03.50.0\0", "そろっていません")]
+        public void SQLiteの版を1つに決められなければ失敗する(string? main, string? viewer, string message)
+        {
+            if (main != null) { Write(Path.Combine(Publish, "x86", "SQLite.Interop.dll"), main); }
+            if (viewer != null) { Write(Path.Combine(Publish, "Tools", "x86", "SQLite.Interop.dll"), viewer); }
+
+            var result = Run("New-SqliteComponent -PublishDirectory " + Q(Publish));
+
+            result.ExitCode.Should().NotBe(0);
+            result.StdErr.Should().Contain(message);
+        }
+
+        [Fact]
+        public void 食い違いがあれば失敗し_SBOMの作成はその判定を必ず通る()
+        {
+            Write(Path.Combine(Publish, "Tools", "Unknown.dll"), "x");
+
+            var result = Run("Assert-SbomMatchesPublish" + Arguments());
+
+            result.ExitCode.Should().NotBe(0);
+            result.StdErr.Should().Contain("一致しません");
+
+            var main = File.ReadAllText(Path.Combine(ProjectDir, "tools", "new-sbom.ps1"));
+            main = main.Substring(main.IndexOf("$projectRoot = ", StringComparison.Ordinal));
+            main.IndexOf("\n    Assert-SbomMatchesPublish ", StringComparison.Ordinal).Should().BePositive()
+                .And.BeLessThan(main.IndexOf("WriteAllText($output", StringComparison.Ordinal), "突き合わせてから書き出す");
+            main.Should().Contain(@"src\ICCardManager\ICCardManager.csproj").And.Contain(@"tools\DebugDataViewer\DebugDataViewer.csproj");
+        }
+
         /// <summary>
         /// 突き合わせの結果。felicalib.dll の SHA-256 は "abc" のもの。
         /// </summary>
         private string[] Problems()
         {
-            var components = new[] { ("Lib.A", "1.0.0"), ("Lib.B", "2.0.0"), ("System.Data.SQLite.Core", "1.0.119") }
-                .Select(c => $"{{\"name\":\"{c.Item1}\",\"version\":\"{c.Item2}\",\"purl\":\"pkg:nuget/{c.Item1}@{c.Item2}\"}}")
-                .Append("{\"name\":\"felicalib\",\"version\":\"0.4.1\",\"purl\":\"pkg:github/tmurakam/felicalib@0.4.1\",\"hashes\":[{\"alg\":\"SHA-256\"," +
-                    "\"content\":\"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"}]}");
-            var sbom = "{\"components\":[" + string.Join(",", components) + "]}";
-
-            var result = Run("(Get-SbomProblems -Sbom (" + Q(sbom) + " | ConvertFrom-Json) -PublishDirectory " + Q(Publish) + " -PackagesDirectory " + Q(Packages) + ") -join \"`n\"");
+            var result = Run("(Get-SbomProblems" + Arguments() + ") -join \"`n\"");
 
             result.ExitCode.Should().Be(0, result.StdErr);
             return result.StdOut.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
         }
 
-        private static string Sbom(string root, string[] components, string dependsOn)
+        private string Arguments()
+        {
+            var components = new[] { ("Lib.A", "1.0.0"), ("Lib.B", "2.0.0"), ("System.Data.SQLite.Core", "1.0.119") }
+                .Select(c => $"{{\"name\":\"{c.Item1}\",\"version\":\"{c.Item2}\",\"purl\":\"pkg:nuget/{c.Item1}@{c.Item2}\"}}")
+                .Append("{\"name\":\"felicalib\",\"version\":\"0.4.1\",\"purl\":\"pkg:github/tmurakam/felicalib@0.4.1\",\"hashes\":[{\"alg\":\"SHA-256\"," +
+                    "\"content\":\"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"}]}")
+                .Append("{\"name\":\"SQLite\",\"version\":\"3.46.1\",\"purl\":\"pkg:generic/sqlite@3.46.1\"}");
+            var sbom = "{\"components\":[" + string.Join(",", components) + "]}";
+
+            return " -Sbom (" + Q(sbom) + " | ConvertFrom-Json) -PublishDirectory " + Q(Publish) + " -PackagesDirectory " + Q(Packages);
+        }
+
+        private static string Sbom(string root, string[] components, params string[] dependsOn)
             => "{\"metadata\":{\"component\":{\"bom-ref\":\"" + root + "\"}},\"components\":[" +
                 string.Join(",", components.Select(c => "{\"name\":\"" + c.Split('@')[0] + "\",\"purl\":\"pkg:nuget/" + c + "\"}")) +
-                "],\"dependencies\":[{\"ref\":\"" + root + "\",\"dependsOn\":[\"pkg:nuget/" + dependsOn + "\"]}]}";
+                "],\"dependencies\":[{\"ref\":\"" + root + "\",\"dependsOn\":[" + string.Join(",", dependsOn.Select(d => "\"pkg:nuget/" + d + "\"")) + "]}" +
+                string.Concat(components.Select(c => ",{\"ref\":\"pkg:nuget/" + c + "\",\"dependsOn\":[]}")) + "]}";
 
         private static void Write(string path, string content)
         {
