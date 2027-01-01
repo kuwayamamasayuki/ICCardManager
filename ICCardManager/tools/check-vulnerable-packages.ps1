@@ -57,6 +57,13 @@ function Get-VulnerablePackages {
         throw "dotnet list package の JSON の形式が想定（version 1）と違います。SDK の更新で形式が変わっていないか確認してください。"
     }
 
+    # 実行時の引数が JSON に載る。--include-transitive が落ちると、推移的依存だけの脆弱性が空の結果（＝脆弱性なし）に見える
+    foreach ($option in @('--vulnerable', '--include-transitive')) {
+        if (@("$($report.parameters)" -split '\s+') -notcontains $option) {
+            throw "dotnet list package が $option を付けずに実行されています（parameters: $($report.parameters)）。"
+        }
+    }
+
     foreach ($problem in (Get-Entries $report 'problems')) {
         if ($problem.level -ne 'warning') {
             throw "dotnet list package が問題を報告しました（$($problem.project)）: $($problem.text)"

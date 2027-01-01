@@ -80,12 +80,14 @@ public class CheckVulnerablePackagesScriptTests : IDisposable
     [InlineData("error: ソースのサービス インデックスを読み込めません。", "JSON として読めません")]
     [InlineData("{}", "version 1")]
     [InlineData(@"{ ""version"": 2, ""sources"": [ """ + NuGetOrg + @""" ], ""projects"": [ " + CleanProject + " ] }", "version 1")]
-    [InlineData(@"{ ""version"": 1, ""sources"": [ """ + NuGetOrg + @""" ] }", "プロジェクトが 0 件")]
-    [InlineData(@"{ ""version"": 1, ""sources"": [ """ + NuGetOrg + @""" ], ""projects"": [] }", "プロジェクトが 0 件")]
-    [InlineData(@"{ ""version"": 1, ""projects"": [ " + CleanProject + " ] }", "nuget.org")]
-    [InlineData(@"{ ""version"": 1, ""sources"": [ ""D:/local-feed"" ], ""projects"": [ " + CleanProject + " ] }", "nuget.org")]
-    [InlineData(@"{ ""version"": 1, ""problems"": [ { ""level"": ""error"", ""text"": ""アセット ファイルが見つかりません"" } ], ""sources"": [ """ + NuGetOrg + @""" ], ""projects"": [ " + CleanProject + " ] }", "アセット ファイルが見つかりません")]
-    [InlineData(@"{ ""version"": 1, ""sources"": [ """ + NuGetOrg + @""" ], ""projects"": [ { ""path"": ""a"", ""frameworks"": [ { ""framework"": ""net48"", ""packages"": [] } ] } ] }", "パッケージを読み取れません")]
+    [InlineData(@"{ ""version"": 1, ""parameters"": ""--vulnerable --include-transitive"", ""sources"": [ """ + NuGetOrg + @""" ] }", "プロジェクトが 0 件")]
+    [InlineData(@"{ ""version"": 1, ""parameters"": ""--vulnerable --include-transitive"", ""sources"": [ """ + NuGetOrg + @""" ], ""projects"": [] }", "プロジェクトが 0 件")]
+    [InlineData(@"{ ""version"": 1, ""sources"": [ """ + NuGetOrg + @""" ], ""projects"": [ " + CleanProject + " ] }", "--vulnerable を付けずに")]
+    [InlineData(@"{ ""version"": 1, ""parameters"": ""--vulnerable"", ""sources"": [ """ + NuGetOrg + @""" ], ""projects"": [ " + CleanProject + " ] }", "--include-transitive を付けずに")]
+    [InlineData(@"{ ""version"": 1, ""parameters"": ""--vulnerable --include-transitive"", ""projects"": [ " + CleanProject + " ] }", "nuget.org")]
+    [InlineData(@"{ ""version"": 1, ""parameters"": ""--vulnerable --include-transitive"", ""sources"": [ ""D:/local-feed"" ], ""projects"": [ " + CleanProject + " ] }", "nuget.org")]
+    [InlineData(@"{ ""version"": 1, ""parameters"": ""--vulnerable --include-transitive"", ""problems"": [ { ""level"": ""error"", ""text"": ""アセット ファイルが見つかりません"" } ], ""sources"": [ """ + NuGetOrg + @""" ], ""projects"": [ " + CleanProject + " ] }", "アセット ファイルが見つかりません")]
+    [InlineData(@"{ ""version"": 1, ""parameters"": ""--vulnerable --include-transitive"", ""sources"": [ """ + NuGetOrg + @""" ], ""projects"": [ { ""path"": ""a"", ""frameworks"": [ { ""framework"": ""net48"", ""packages"": [] } ] } ] }", "パッケージを読み取れません")]
     public void 判定できない入力は脆弱性なしとせず失敗する(string json, string expectedReason)
     {
         var result = Run(json);
@@ -106,7 +108,7 @@ public class CheckVulnerablePackagesScriptTests : IDisposable
     [Fact]
     public void 警告だけの問題は表示して判定を続ける()
     {
-        var result = Run(@"{ ""version"": 1, ""problems"": [ { ""level"": ""warning"", ""text"": ""注意"" } ], ""sources"": [ """ + NuGetOrg + @""" ], ""projects"": [ " + CleanProject + " ] }");
+        var result = Run(@"{ ""version"": 1, ""parameters"": ""--vulnerable --include-transitive"", ""problems"": [ { ""level"": ""warning"", ""text"": ""注意"" } ], ""sources"": [ """ + NuGetOrg + @""" ], ""projects"": [ " + CleanProject + " ] }");
 
         result.ExitCode.Should().Be(0, result.StdOut);
         result.StdOut.Should().Contain("::warning::").And.Contain("注意");
