@@ -40,6 +40,9 @@ updates:
       day: "monday"
       time: "09:00"
       timezone: "Asia/Tokyo"
+    # 公開から 7 日たつまで通常の更新の PR を作らない（乗っ取られた版の多くは数日で撤回される）。セキュリティ更新は待たない
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 10
     labels:
       - "dependencies"
@@ -77,6 +80,9 @@ updates:
       day: "monday"
       time: "09:00"
       timezone: "Asia/Tokyo"
+    # 公開から 7 日たつまで通常の更新の PR を作らない（乗っ取られた版の多くは数日で撤回される）。セキュリティ更新は待たない
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 3
     labels:
       - "dependencies"
