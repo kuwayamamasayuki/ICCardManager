@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -12,16 +13,20 @@ using YamlDotNet.RepresentationModel;
 namespace ICCardManager.Tests;
 
 /// <summary>
-/// <c>.github/dependabot.yml</c> の静的検査（Issue #2503）。
+/// <c>.github/dependabot.yml</c> の静的検査（Issue #2503・Issue #2510）。
 /// </summary>
 /// <remarks>
 /// NuGet では、<c>ignore</c> の <c>update-types</c>（<c>version-update:semver-major</c> 等）が名前に反して
 /// セキュリティ更新にも当たる（dependabot-core の NuGetUpdater）。修正版がメジャー更新にしか無い CVE-2026-142212 で
 /// PR が作られず、ジョブは成功で終わっていた。また、利用者の PC に入る DebugDataViewer が監視対象から漏れていた。
 /// どちらも設定を見ただけでは気付けないため、ここで固定する。
+/// 公開直後の版を取り込まない待機期間（<c>cooldown</c>）が、消えたり短くなったりしないことも確かめる。
 /// </remarks>
 public class DependabotConfigConventionTests
 {
+    /// <summary>通常の更新を待つ日数の下限。</summary>
+    private const int MinimumCooldownDays = 7;
+
     private static string RepositoryRoot => Path.GetDirectoryName(TestPaths.GetSolutionRoot())!;
 
     private static readonly string[] SampleProjects = { "/src/App", "/tools/Viewer" };
@@ -35,6 +40,9 @@ updates:
     directories:
       - ""/src/App""
       - ""/tools/Viewer""
+    cooldown:
+      default-days: 7
+      semver-major-days: 30
     open-pull-requests-limit: 10
     groups:
       together:
@@ -52,6 +60,8 @@ updates:
         versions: ["">= 8.0.0""]
   - package-ecosystem: ""github-actions""
     directory: ""/""
+    cooldown:
+      default-days: 14
     ignore:
       # 理由
       - dependency-name: ""actions/checkout""
@@ -82,6 +92,12 @@ updates:
     [InlineData("    ignore:", "    exclude-paths: [\"tools\"]\n    ignore:", "nuget: exclude-paths は監視対象を減らす")]
     [InlineData("open-pull-requests-limit: 10", "open-pull-requests-limit: 0", "nuget: open-pull-requests-limit: 0 は通常の更新を止める")]
     [InlineData("        exclude-patterns:\n          - \"Ext.*\"\n", "", "nuget: グループ all が Ext.* を除いていない")]
+    [InlineData("    cooldown:\n      default-days: 14\n", "", "github-actions: cooldown の default-days が 7 日以上でない")]
+    [InlineData("default-days: 7", "default-days: 6", "nuget: cooldown の default-days が 7 日以上でない")]
+    [InlineData("      default-days: 7\n", "", "nuget: cooldown の default-days が 7 日以上でない")]
+    [InlineData("semver-major-days: 30", "semver-patch-days: 1", "nuget: cooldown の semver-patch-days が 7 日以上でない")]
+    [InlineData("semver-major-days: 30", "include: [\"Ext.*\"]", "nuget: cooldown の include は待機しないパッケージを作る")]
+    [InlineData("semver-major-days: 30", "exclude: [\"Ext.*\"]", "nuget: cooldown の exclude は待機しないパッケージを作る")]
     [InlineData("\"github-actions\"", "\"docker\"", "github-actions の / が監視対象にない")]
     public void 検査が違反を検出できること(string oldText, string newText, string expected)
     {
@@ -169,6 +185,7 @@ updates:
                 violations.Add($"{ecosystem}: open-pull-requests-limit: 0 は通常の更新を止める");
             }
 
+            violations.AddRange(CooldownViolations(entry).Select(v => $"{ecosystem}: cooldown の {v}"));
             violations.AddRange(OverlappingGroups(entry).Select(v => $"{ecosystem}: {v}"));
 
             foreach (var ignore in Items(entry, "ignore").Cast<YamlMappingNode>())
@@ -178,6 +195,31 @@ updates:
         }
 
         return violations;
+    }
+
+    /// <summary>公開直後の版を取り込む指定（Issue #2510）。種類別の日数は <c>default-days</c> より優先される。</summary>
+    private static IEnumerable<string> CooldownViolations(YamlMappingNode entry)
+    {
+        var cooldown = Child(entry, "cooldown") as YamlMappingNode ?? new YamlMappingNode();
+
+        foreach (var key in new[] { "default-days", "semver-major-days", "semver-minor-days", "semver-patch-days" })
+        {
+            var days = Child(cooldown, key);
+            if (days == null && key != "default-days")
+            {
+                continue;
+            }
+
+            if (!int.TryParse(Text(days), NumberStyles.None, CultureInfo.InvariantCulture, out var value) || value < MinimumCooldownDays)
+            {
+                yield return $"{key} が {MinimumCooldownDays} 日以上でない";
+            }
+        }
+
+        foreach (var key in new[] { "include", "exclude" }.Where(k => Child(cooldown, k) != null))
+        {
+            yield return $"{key} は待機しないパッケージを作る";
+        }
     }
 
     /// <summary>

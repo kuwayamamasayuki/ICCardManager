@@ -12,6 +12,8 @@
   - 一律の無視をやめ、上げないパッケージ（FluentAssertions 8.0 以降・coverlet.collector 4.0 以降・Microsoft.CodeAnalysis.NetAnalyzers 9.0 以降）だけを理由とともに指定した。メジャー更新の PR も作られるようになる
   - インストーラーに同梱する DebugDataViewer を監視対象に加えた。同じパッケージの更新は、全プロジェクト分を 1 つの PR にまとめる
   - 全 csproj が監視対象にあることなどを `DependabotConfigConventionTests`（22 件）で検査する。07_テスト設計書に UT-155 を追加。単体テスト 10,960→10,982、合計 11,241→11,263
+- Issue #2510 Dependabot の通常の更新（NuGet・GitHub Actions）を、公開から 7 日たつまで PR にしないようにした。乗っ取られたパッケージの悪意のある版は数日で撤回されることが多い。セキュリティ更新は待たない
+  - 待機期間の欠落・短縮・対象外の指定を `DependabotConfigConventionTests`（22→28 件）で検査する。開発者ガイド §5.7 を更新。単体テスト 11,011→11,017、合計 11,292→11,298
 - Issue #2504 `release.yml` を、ビルド・テスト・発行を行う読み取りだけのジョブと、GitHub Release を作るだけの書き込みのジョブに分けた。NuGet パッケージのビルド用スクリプトやテストのコードが、リポジトリに書き込めるトークンと同じジョブで動かないようにするため
   - 全ワークフローの `actions/checkout` に `persist-credentials: false` を付けた。アクションの commit SHA での固定を、リポジトリ設定でも必須にした
   - 開発者ガイド §5.9 に規約を追加。07_テスト設計書に UT-157 を追加。単体テスト +16（`CiWorkflowConventionTests` 38→54）で 10,982→10,998、合計 11,263→11,279
