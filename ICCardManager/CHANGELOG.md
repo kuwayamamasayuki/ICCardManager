@@ -11,7 +11,7 @@
 - Issue #2503 Dependabot が、修正版がメジャー更新にしか無い脆弱性の PR を作らなかったのを直した。`dependabot.yml` でメジャー更新を一律に無視する条件が、NuGet ではセキュリティ更新にも当たっていた（dependabot-core の実装で確認）
   - 一律の無視をやめ、上げないパッケージ（FluentAssertions 8.0 以降・coverlet.collector 4.0 以降）だけを理由とともに指定した。メジャー更新の PR も作られるようになる
   - インストーラーに同梱する DebugDataViewer を監視対象に加えた。同じパッケージの更新は、全プロジェクト分を 1 つの PR にまとめる
-  - 全 csproj が監視対象にあることなどを `DependabotConfigConventionTests`（19 件）で検査する。07_テスト設計書に UT-155 を追加。単体テスト 10,924→10,943、合計 11,205→11,224
+  - 全 csproj が監視対象にあることなどを `DependabotConfigConventionTests`（22 件）で検査する。07_テスト設計書に UT-155 を追加。単体テスト 10,924→10,946、合計 11,205→11,227
 
 **CI・開発環境**
 - Issue #2502 main のルールセットに PR 必須（承認数 0）と CI 必須（`ci-result`）を追加した。これまでは削除と強制 push の禁止だけで、CI が失敗した PR もマージできた（直近 200 件に 3 件）

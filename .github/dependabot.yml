@@ -49,12 +49,15 @@ updates:
     # 複数のプロジェクトが使う同じパッケージの更新を、パッケージごとに 1 つの PR にまとめる（版をそろえるため）。
     # まとめるのは通常の更新だけで、セキュリティ更新はプロジェクトごとの PR になる
     groups:
-      # 版をそろえて上げるものは、パッケージをまたいで 1 つの PR にする（最初に一致したグループに入る）
+      # 版をそろえて上げるものは、パッケージをまたいで 1 つの PR にする
       microsoft-extensions:
         patterns:
           - "Microsoft.Extensions.*"
       all-projects:
         group-by: dependency-name
+        # NuGet では、先のグループに入ったパッケージも後のグループで処理され、PR が二重に作られる
+        exclude-patterns:
+          - "Microsoft.Extensions.*"
     ignore:
       # 8.0 から商用利用が有償のライセンスに変わったため、7.x までにとどめる
       - dependency-name: "FluentAssertions"

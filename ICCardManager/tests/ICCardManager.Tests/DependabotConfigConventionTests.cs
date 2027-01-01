@@ -35,12 +35,25 @@ updates:
     directories:
       - ""/src/App""
       - ""/tools/Viewer""
+    open-pull-requests-limit: 10
+    groups:
+      together:
+        patterns:
+          - ""Ext.*""
+      all:
+        group-by: dependency-name
+        exclude-patterns:
+          - ""Ext.*""
     ignore:
       # 理由
       - dependency-name: ""Paid""
         versions: ["">= 8.0.0""]
   - package-ecosystem: ""github-actions""
     directory: ""/""
+    ignore:
+      # 理由
+      - dependency-name: ""actions/checkout""
+        versions: ["">= 8.0.0""]
 ";
 
     [Fact]
@@ -64,6 +77,9 @@ updates:
     [InlineData("      # 理由\n", "", "Paid: 直前の行に理由のコメントが無い")]
     [InlineData("    ignore:", "    target-branch: \"develop\"\n    ignore:", "nuget: target-branch はセキュリティ更新に設定が効かなくなる")]
     [InlineData("    ignore:", "    allow:\n      - dependency-name: \"X\"\n    ignore:", "nuget: allow は監視対象のパッケージを絞る")]
+    [InlineData("    ignore:", "    exclude-paths: [\"tools\"]\n    ignore:", "nuget: exclude-paths は監視対象を減らす")]
+    [InlineData("open-pull-requests-limit: 10", "open-pull-requests-limit: 0", "nuget: open-pull-requests-limit: 0 は通常の更新を止める")]
+    [InlineData("        exclude-patterns:\n          - \"Ext.*\"\n", "", "nuget: グループ all が Ext.* を除いていない")]
     [InlineData("\"github-actions\"", "\"docker\"", "github-actions の / が監視対象にない")]
     public void 検査が違反を検出できること(string oldText, string newText, string expected)
     {
@@ -92,12 +108,18 @@ updates:
             .Distinct()
             .ToList();
 
-    /// <summary>すべての csproj の PackageReference（同じパッケージがプロジェクトごとに現れる）。</summary>
+    /// <summary>
+    /// すべての csproj の PackageReference（同じパッケージがプロジェクトごとに現れる）。
+    /// 版が X.Y.Z の形でないもの（プレリリース・範囲・子要素での指定）は載せない。<c>ignore</c> に書いたときだけ
+    /// 「どの csproj も参照していない」の違反になり、無関係なパッケージの書き方では赤にならない。
+    /// </summary>
     private static List<(string Name, Version Version)> ReferencedPackages()
         => ProjectDirectories()
             .SelectMany(d => Directory.EnumerateFiles(RepositoryRoot + d, "*.csproj"))
             .SelectMany(f => XDocument.Load(f).Descendants().Where(e => e.Name.LocalName == "PackageReference"))
-            .Select(e => ((string)e.Attribute("Include")!, Version.Parse((string)e.Attribute("Version")!)))
+            .Select(e => (Name: (string?)e.Attribute("Include"), Version: Version.TryParse((string?)e.Attribute("Version"), out var v) ? v : null))
+            .Where(p => p.Name != null && p.Version != null)
+            .Select(p => (p.Name!, p.Version!))
             .ToList();
 
     private static List<string> Violations(
@@ -135,17 +157,46 @@ updates:
                 violations.Add($"{ecosystem}: allow は監視対象のパッケージを絞る");
             }
 
+            if (Child(entry, "exclude-paths") != null)
+            {
+                violations.Add($"{ecosystem}: exclude-paths は監視対象を減らす");
+            }
+
+            if (Text(Child(entry, "open-pull-requests-limit")) == "0")
+            {
+                violations.Add($"{ecosystem}: open-pull-requests-limit: 0 は通常の更新を止める");
+            }
+
+            violations.AddRange(OverlappingGroups(entry).Select(v => $"{ecosystem}: {v}"));
+
             foreach (var ignore in Items(entry, "ignore").Cast<YamlMappingNode>())
             {
-                violations.AddRange(IgnoreViolations(ignore, lines, packages));
+                violations.AddRange(IgnoreViolations(ignore, lines, ecosystem == "nuget" ? packages : null));
             }
         }
 
         return violations;
     }
 
+    /// <summary>
+    /// 名前で絞ったグループのパッケージは、ほかのグループの <c>exclude-patterns</c> で除く。NuGet の更新プログラム
+    /// （dependabot-core の GroupUpdateAllVersionsHandler）は全グループを独立に処理するため、重なると PR が二重に作られる。
+    /// </summary>
+    private static IEnumerable<string> OverlappingGroups(YamlMappingNode entry)
+    {
+        var groups = (Child(entry, "groups") as YamlMappingNode)?.Children
+            .Select(g => (Name: Text(g.Key), Node: (YamlMappingNode)g.Value)).ToList() ?? new();
+
+        // patterns の無いグループは「すべて」に一致する
+        return from all in groups.Where(g => Child(g.Node, "patterns") == null)
+               from named in groups.Where(g => g.Name != all.Name)
+               from pattern in Items(named.Node, "patterns").Select(Text)
+               where !Items(all.Node, "exclude-patterns").Select(Text).Contains(pattern)
+               select $"グループ {all.Name} が {pattern} を除いていない";
+    }
+
     private static IEnumerable<string> IgnoreViolations(
-        YamlMappingNode ignore, string[] lines, IReadOnlyCollection<(string Name, Version Version)> packages)
+        YamlMappingNode ignore, string[] lines, IReadOnlyCollection<(string Name, Version Version)>? packages)
     {
         var name = Text(Child(ignore, "dependency-name"));
         if (name.Length == 0 || name.Contains("*"))
@@ -167,7 +218,7 @@ updates:
         {
             yield return $"{name}: 版の範囲が下限付き（>= X.Y.Z、X は 1 以上）でない";
         }
-        else
+        else if (packages != null)
         {
             // 現在の版を含む範囲は、そのパッケージの更新を（脆弱性の修正も含めて）すべて止める
             var used = packages.Where(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase)).Select(p => p.Version).ToList();
