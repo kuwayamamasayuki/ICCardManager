@@ -27,6 +27,9 @@ public class DependabotConfigConventionTests
     /// <summary>通常の更新を待つ日数の下限。</summary>
     private const int MinimumCooldownDays = 7;
 
+    /// <summary>GitHub が受け付ける日数の上限。</summary>
+    private const int MaximumCooldownDays = 90;
+
     private static string RepositoryRoot => Path.GetDirectoryName(TestPaths.GetSolutionRoot())!;
 
     private static readonly string[] SampleProjects = { "/src/App", "/tools/Viewer" };
@@ -92,10 +95,11 @@ updates:
     [InlineData("    ignore:", "    exclude-paths: [\"tools\"]\n    ignore:", "nuget: exclude-paths は監視対象を減らす")]
     [InlineData("open-pull-requests-limit: 10", "open-pull-requests-limit: 0", "nuget: open-pull-requests-limit: 0 は通常の更新を止める")]
     [InlineData("        exclude-patterns:\n          - \"Ext.*\"\n", "", "nuget: グループ all が Ext.* を除いていない")]
-    [InlineData("    cooldown:\n      default-days: 14\n", "", "github-actions: cooldown の default-days が 7 日以上でない")]
-    [InlineData("default-days: 7", "default-days: 6", "nuget: cooldown の default-days が 7 日以上でない")]
-    [InlineData("      default-days: 7\n", "", "nuget: cooldown の default-days が 7 日以上でない")]
-    [InlineData("semver-major-days: 30", "semver-patch-days: 1", "nuget: cooldown の semver-patch-days が 7 日以上でない")]
+    [InlineData("    cooldown:\n      default-days: 14\n", "", "github-actions: cooldown の default-days が 7〜90 日でない")]
+    [InlineData("default-days: 7", "default-days: 91", "nuget: cooldown の default-days が 7〜90 日でない")]
+    [InlineData("default-days: 7", "default-days: 6", "nuget: cooldown の default-days が 7〜90 日でない")]
+    [InlineData("      default-days: 7\n", "", "nuget: cooldown の default-days が 7〜90 日でない")]
+    [InlineData("semver-major-days: 30", "semver-patch-days: 1", "nuget: cooldown の semver-patch-days が 7〜90 日でない")]
     [InlineData("semver-major-days: 30", "include: [\"Ext.*\"]", "nuget: cooldown の include は待機しないパッケージを作る")]
     [InlineData("semver-major-days: 30", "exclude: [\"Ext.*\"]", "nuget: cooldown の exclude は待機しないパッケージを作る")]
     [InlineData("\"github-actions\"", "\"docker\"", "github-actions の / が監視対象にない")]
@@ -210,9 +214,10 @@ updates:
                 continue;
             }
 
-            if (!int.TryParse(Text(days), NumberStyles.None, CultureInfo.InvariantCulture, out var value) || value < MinimumCooldownDays)
+            if (!int.TryParse(Text(days), NumberStyles.None, CultureInfo.InvariantCulture, out var value)
+                || value < MinimumCooldownDays || value > MaximumCooldownDays)
             {
-                yield return $"{key} が {MinimumCooldownDays} 日以上でない";
+                yield return $"{key} が {MinimumCooldownDays}〜{MaximumCooldownDays} 日でない";
             }
         }
 
