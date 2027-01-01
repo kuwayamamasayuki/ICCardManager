@@ -105,8 +105,8 @@ jobs:
 
     # 配布物の SHA-256 を sha256sum 互換の SHA256SUMS.txt に書き、Release に添付して本文にも載せる（Issue #2268）。
     # コード署名の証明書が無いため、配布の途中（共有フォルダー経由の受け渡し等）での差し替えを受け取った側が
-    # Get-FileHash で照合して検出できるようにする。形式は tools/checksums.ps1 の 1 か所に置き、publish-release.ps1 が
-    # このファイルにインストーラーの行を加えて上書きする。
+    # Get-FileHash で照合して検出できるようにする。形式は tools/checksums.ps1 の 1 か所に置く。
+    # publish-release.ps1 は、行がこの 2 つ（この順）であることを確かめてから公開する。
     - name: Create checksums
       id: checksums
       run: |
