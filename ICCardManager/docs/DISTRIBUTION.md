@@ -68,7 +68,7 @@ publish/
 ### 前提条件
 
 - [Inno Setup 6](https://jrsoftware.org/isinfo.php)（**6.7.0 以降**。古い版では `.iss` の版の検査でコンパイルが止まる。Issue #2261）がインストールされていること
-- [pandoc](https://pandoc.org/) と Microsoft Word（マニュアルの変換用）。無いとき・変換に失敗したときは、インストーラーを作らずに止まる（以前の版のマニュアルを同梱しないため）。マニュアルが要らない動作確認では `-SkipManuals` を付ける
+- [pandoc](https://pandoc.org/) と Microsoft Word（マニュアルの変換用）。無いとき・変換に失敗したときは、インストーラーを作らずに止まる（以前の版のマニュアルを同梱しないため）。マニュアルが最新でなくてよい動作確認では、以前に変換した .docx があれば `-SkipManuals` を付けて変換を省ける
 
 ### 作成手順
 
@@ -242,7 +242,7 @@ installer/output/ICCardManager_Setup_1.0.7.exe
 
 ### Phase 2: ビルドと公開
 
-5. `release.yml` を変えた後の最初のリリースでは、タグを打つ前に main で試走する: `gh workflow run release.yml --ref main`（Release は作られない）
+5. `release.yml`・`tools/install-build-tools.ps1`・マニュアルの変換スクリプトを変えた後の最初のリリースでは、タグを打つ前に main で試走する: `gh workflow run release.yml --ref main`（Release は作られない）
 6. `pwsh.exe -File ./tools/publish-release.ps1 -Version X.Y.Z` を実行する。次をまとめて行う
    1. タグを作成してプッシュする
    2. `release.yml` が ZIP・インストーラー・`SHA256SUMS.txt` を作り、来歴の証明を付け、**下書き**の Release に添付するのを待つ

@@ -358,8 +358,8 @@ namespace ICCardManager.Tests.Tools
             var match = Regex.Match(PublishScriptCode(), @"\[int\]\$ReleaseWaitSeconds\s*=\s*(?<s>\d+)");
             match.Success.Should().BeTrue("待機時間は -ReleaseWaitSeconds で変えられること");
 
-            // release.yml は 3〜6 分かかる（v2.11.0 では 6 分）。旧既定の 180 秒では待ち切れず止まった
-            int.Parse(match.Groups["s"].Value).Should().BeGreaterOrEqualTo(600);
+            // release.yml はインストーラーの作成を含めて 15 分前後かかる（Issue #2506）。その 2 倍を下限にする
+            int.Parse(match.Groups["s"].Value).Should().BeGreaterOrEqualTo(1800);
         }
 
         [Fact]
