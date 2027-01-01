@@ -12,7 +12,7 @@
   - Inno Setup・pandoc・LibreOffice は版と SHA-256 を固定して導入する（`tools/install-build-tools.ps1`）。マニュアルの PDF は LibreOffice で変換する
   - **マニュアルの変換に失敗したら、インストーラーを作らずに止まるようにした**。これまでは警告だけで続行し、以前の版の .docx・.pdf が同梱され得た
   - `tools/publish-release.ps1` はビルドとアップロードをやめ（`-SkipBuild` を廃止）、証明を検証してから公開する。`gh attestation verify` の使える新しい GitHub CLI が要る
-  - リリース手順（DISTRIBUTION.md・release スキル・開発者ガイド §8.2）を更新。07_テスト設計書に UT-159 を追加。単体テスト 11,011→11,034、合計 11,292→11,315
+  - リリース手順（DISTRIBUTION.md・release スキル・開発者ガイド §8.2）を更新。07_テスト設計書に UT-159 を追加。単体テスト 11,018→11,041、合計 11,299→11,322
 - Issue #2505 公開した GitHub Release の添付ファイルとタグを、後から差し替えられないようにした（immutable releases と、`v*` タグの更新・削除の禁止）。次の版から効く
   - `release.yml` は Release を下書きで作り、`tools/publish-release.ps1` が、GitHub に載っている添付ファイルのハッシュを `SHA256SUMS.txt` と照合してから最後に公開する。公開済みの版には何もせず、版を上げて出し直すよう案内する
   - リリース手順（DISTRIBUTION.md・release スキル・開発者ガイド §8.2）と、IT担当者ガイド §8.6「照合で検知できる範囲」を更新。07_テスト設計書に UT-158 を追加。単体テスト 10,998→11,011、合計 11,279→11,292（`Tools/PublishReleaseScriptTests` 13 件）
@@ -20,6 +20,8 @@
   - 一律の無視をやめ、上げないパッケージ（FluentAssertions 8.0 以降・coverlet.collector 4.0 以降・Microsoft.CodeAnalysis.NetAnalyzers 9.0 以降）だけを理由とともに指定した。メジャー更新の PR も作られるようになる
   - インストーラーに同梱する DebugDataViewer を監視対象に加えた。同じパッケージの更新は、全プロジェクト分を 1 つの PR にまとめる
   - 全 csproj が監視対象にあることなどを `DependabotConfigConventionTests`（22 件）で検査する。07_テスト設計書に UT-155 を追加。単体テスト 10,960→10,982、合計 11,241→11,263
+- Issue #2510 Dependabot の通常の更新（NuGet・GitHub Actions）を、公開から 7 日たつまで PR にしないようにした。乗っ取られたパッケージの悪意のある版は数日で撤回されることが多い。セキュリティ更新は待たない
+  - 待機期間の欠落・短縮・対象外の指定を `DependabotConfigConventionTests`（22→29 件）で検査する。開発者ガイド §5.7 を更新。単体テスト 11,011→11,018、合計 11,292→11,299
 - Issue #2504 `release.yml` を、ビルド・テスト・発行を行う読み取りだけのジョブと、GitHub Release を作るだけの書き込みのジョブに分けた。NuGet パッケージのビルド用スクリプトやテストのコードが、リポジトリに書き込めるトークンと同じジョブで動かないようにするため
   - 全ワークフローの `actions/checkout` に `persist-credentials: false` を付けた。アクションの commit SHA での固定を、リポジトリ設定でも必須にした
   - 開発者ガイド §5.9 に規約を追加。07_テスト設計書に UT-157 を追加。単体テスト +16（`CiWorkflowConventionTests` 38→54）で 10,982→10,998、合計 11,263→11,279
