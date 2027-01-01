@@ -12,7 +12,7 @@ param(
     [switch]$SkipTag,
     [switch]$Force,
 
-    # release.yml が GitHub Release を作るのを待つ最大秒数。ワークフローはインストーラーの作成を含めて 15 分前後かかる
+    # release.yml が GitHub Release を作るのを待つ最大秒数。ワークフローはインストーラーの作成を含めて 8 分前後かかる
     [ValidateRange(0, 7200)]
     [int]$ReleaseWaitSeconds = 3600
 )
