@@ -63,6 +63,8 @@ jobs:
         $value = if ($code) { 'true' } else { 'false' }
         Write-Host "code=$value"
         "code=$value" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+        # Actions は最後に実行したコマンドの終了コードをステップの結果にする。git diff の「差分あり」（1）を失敗にしない
+        exit 0
 
   # テストは Release と Debug の両方で回す（Issue #2099）。#if DEBUG 側のテスト（Debug 構成でだけ
   # コンパイルされる）は Release だけでは一度も実行されない。matrix の 2 ジョブは別ランナーで

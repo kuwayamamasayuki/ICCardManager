@@ -192,6 +192,10 @@ public class CiResultScriptTests : IDisposable
         process.ExitCode.Should().Be(0, $"git {arguments}: {error}");
     }
 
+    /// <summary>
+    /// ステップの <c>run:</c>。GitHub Actions が <c>shell: pwsh</c> のスクリプトの末尾に付け足す 1 行も再現する —
+    /// 最後に実行したコマンドの終了コード（<c>git diff --quiet</c> の「差分あり」は 1）がステップの結果になる。
+    /// </summary>
     private static string StepRun(string jobName, string stepName)
     {
         var path = Path.Combine(PowerShellScriptRunner.RepositoryRoot, ".github", "workflows", "ci.yml");
@@ -199,6 +203,8 @@ public class CiResultScriptTests : IDisposable
         stream.Load(new StringReader(File.ReadAllText(path, Encoding.UTF8)));
         var job = (YamlMappingNode)stream.Documents.Single().RootNode["jobs"][jobName];
         var step = ((YamlSequenceNode)job["steps"]).Children.Single(s => ((YamlScalarNode)s["name"]).Value == stepName);
-        return ((YamlScalarNode)step["run"]).Value!;
+        ((YamlScalarNode)step["shell"]).Value.Should().Be("pwsh");
+        return ((YamlScalarNode)step["run"]).Value! +
+               "\nif ((Test-Path -LiteralPath variable:\\LASTEXITCODE)) { exit $LASTEXITCODE }\n";
     }
 }
