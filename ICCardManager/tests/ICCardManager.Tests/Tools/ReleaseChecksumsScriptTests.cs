@@ -196,7 +196,7 @@ namespace ICCardManager.Tests.Tools
         // ── release.yml ─────────────────────────────────
 
         [Fact]
-        public void release_yml_チェックサムのステップがZIPとインストーラーのSHA256SUMSを書く()
+        public void release_yml_チェックサムのステップがすべての配布物のSHA256SUMSを書く()
         {
             var script = ReleaseStepRun("Create checksums");
 
@@ -206,6 +206,7 @@ namespace ICCardManager.Tests.Tools
             File.Copy(ChecksumsScriptPath, Path.Combine(workDir, "tools", "checksums.ps1"));
             File.WriteAllBytes(Path.Combine(workDir, "ICCardManager-v9.8.7.zip"), Encoding.ASCII.GetBytes("abc"));
             File.WriteAllBytes(Path.Combine(workDir, "ICCardManager_Setup_9.8.7.exe"), Encoding.ASCII.GetBytes("abc"));
+            File.WriteAllBytes(Path.Combine(workDir, "ICCardManager_9.8.7.cdx.json"), Encoding.ASCII.GetBytes("abc"));
 
             var result = PowerShellScriptRunner.RunCommand(
                 "$ErrorActionPreference = 'Stop'\n" +
@@ -217,8 +218,8 @@ namespace ICCardManager.Tests.Tools
 
             result.ExitCode.Should().Be(0, result.StdErr);
             File.ReadAllText(Path.Combine(workDir, "SHA256SUMS.txt"), Encoding.UTF8)
-                .Should().Be(AbcSha256 + "  ICCardManager-v9.8.7.zip\n" + AbcSha256 + "  ICCardManager_Setup_9.8.7.exe\n",
-                    "publish-release.ps1 は、この 2 行がこの順にあることを確かめる");
+                .Should().Be(AbcSha256 + "  ICCardManager-v9.8.7.zip\n" + AbcSha256 + "  ICCardManager_Setup_9.8.7.exe\n" + AbcSha256 + "  ICCardManager_9.8.7.cdx.json\n",
+                    "publish-release.ps1 は、この 3 行がこの順にあることを確かめる");
         }
 
         [Theory]
@@ -270,6 +271,16 @@ namespace ICCardManager.Tests.Tools
         }
 
         [Fact]
+        public void release_yml_SBOMはインストーラーの後_チェックサムの前に作ること()
+        {
+            var names = ReleaseSteps().Select(s => Scalar(s, "name")).ToList();
+
+            names.IndexOf("Create SBOM").Should().Be(names.IndexOf("Build installer") + 1, "配布する DLL（本体と Tools）がそろった publish と突き合わせる")
+                .And.BeLessThan(names.IndexOf("Create checksums"));
+            ReleaseStepRun("Create SBOM").Trim().Should().Be("./tools/new-sbom.ps1 -Version $env:VERSION -OutputPath \"ICCardManager_$env:VERSION.cdx.json\"");
+        }
+
+        [Fact]
         public void release_yml_配布物に来歴の証明を付けてから_すべてを下書きに添付する()
         {
             var steps = ReleaseSteps();
@@ -289,6 +300,7 @@ namespace ICCardManager.Tests.Tools
                 {
                     "ICCardManager/ICCardManager-${{ env.REF_NAME }}.zip",
                     "ICCardManager/ICCardManager_Setup_${{ steps.version.outputs.VERSION }}.exe",
+                    "ICCardManager/ICCardManager_${{ steps.version.outputs.VERSION }}.cdx.json",
                     "ICCardManager/SHA256SUMS.txt",
                 },
                 "作業ディレクトリ ICCardManager に書いたファイルを、リポジトリのルートからのパスで渡す");
@@ -317,6 +329,7 @@ namespace ICCardManager.Tests.Tools
                 {
                     folder + "/ICCardManager-${{ github.ref_name }}.zip",
                     folder + "/ICCardManager_Setup_${{ needs.build-release.outputs.version }}.exe",
+                    folder + "/ICCardManager_${{ needs.build-release.outputs.version }}.cdx.json",
                     folder + "/SHA256SUMS.txt",
                 },
                 "受け取ったファイルをすべて Release に添付する");
