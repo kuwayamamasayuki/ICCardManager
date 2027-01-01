@@ -1,0 +1,173 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.RegularExpressions;
+using FluentAssertions;
+using Xunit;
+using YamlDotNet.RepresentationModel;
+
+namespace ICCardManager.Tests;
+
+/// <summary>
+/// <c>.github/dependabot.yml</c> の静的検査（Issue #2503）。
+/// </summary>
+/// <remarks>
+/// NuGet では、<c>ignore</c> の <c>update-types</c>（<c>version-update:semver-major</c> 等）が名前に反して
+/// セキュリティ更新にも当たる（dependabot-core の NuGetUpdater）。修正版がメジャー更新にしか無い CVE-2026-142212 で
+/// PR が作られず、ジョブは成功で終わっていた。また、利用者の PC に入る DebugDataViewer が監視対象から漏れていた。
+/// どちらも設定を見ただけでは気付けないため、ここで固定する。
+/// </remarks>
+public class DependabotConfigConventionTests
+{
+    private static string RepositoryRoot => Path.GetDirectoryName(TestPaths.GetSolutionRoot())!;
+
+    private static readonly string[] SampleProjects = { "/src/App", "/tools/Viewer" };
+
+    private const string SampleConfig = @"version: 2
+updates:
+  - package-ecosystem: ""nuget""
+    directories:
+      - ""/src/App""
+      - ""/tools/Viewer""
+    ignore:
+      # 理由
+      - dependency-name: ""Paid""
+        versions: ["">= 8.0.0""]
+  - package-ecosystem: ""github-actions""
+    directory: ""/""
+";
+
+    [Fact]
+    public void 検査が正しい設定を違反としないこと()
+        => Violations(SampleConfig, SampleProjects).Should().BeEmpty();
+
+    [Theory]
+    [InlineData("      - \"/tools/Viewer\"\n", "", "/tools/Viewer が監視対象にない")]
+    [InlineData("\"/tools/Viewer\"", "\"/tools/*\"", "/tools/Viewer が監視対象にない")]
+    [InlineData("\"/tools/Viewer\"", "\"/tools/Viewer\"\n      - \"/tools/Gone\"", "/tools/Gone に csproj が無い")]
+    [InlineData("\"/tools/Viewer\"", "\"/tools/Viewer\"\n      - \"/src/App\"", "/src/App が重複している")]
+    [InlineData("versions: [\">= 8.0.0\"]", "update-types: [\"version-update:semver-major\"]", "Paid: update-types を使っている")]
+    [InlineData("versions: [\">= 8.0.0\"]", "versions: [\">= 8.0.0\"]\n        update-types: [\"version-update:semver-major\"]", "Paid: update-types を使っている")]
+    [InlineData("        versions: [\">= 8.0.0\"]\n", "", "Paid: 版の範囲（versions）が無い")]
+    [InlineData("versions: [\">= 8.0.0\"]", "versions: []", "Paid: 版の範囲（versions）が無い")]
+    [InlineData("versions: [\">= 8.0.0\"]", "versions: [\">= 0\"]", "Paid: 版の範囲が下限付き（>= X.Y.Z、X は 1 以上）でない")]
+    [InlineData("versions: [\">= 8.0.0\"]", "versions: [\"*\"]", "Paid: 版の範囲が下限付き（>= X.Y.Z、X は 1 以上）でない")]
+    [InlineData("\"Paid\"", "\"*\"", "*: 名前にワイルドカードを使っている")]
+    [InlineData("      # 理由\n", "", "Paid: 直前の行に理由のコメントが無い")]
+    [InlineData("    ignore:", "    target-branch: \"develop\"\n    ignore:", "nuget: target-branch はセキュリティ更新に設定が効かなくなる")]
+    [InlineData("    ignore:", "    allow:\n      - dependency-name: \"X\"\n    ignore:", "nuget: allow は監視対象のパッケージを絞る")]
+    [InlineData("\"github-actions\"", "\"docker\"", "github-actions の / が監視対象にない")]
+    public void 検査が違反を検出できること(string oldText, string newText, string expected)
+    {
+        // ソースは CRLF でも LF でもチェックアウトされ得るので、置換の前にそろえる
+        var sample = SampleConfig.Replace("\r\n", "\n");
+        sample.Should().Contain(oldText, "置換の対象が無いと、正しい設定を検査して空振りする");
+
+        Violations(sample.Replace(oldText, newText), SampleProjects).Should().Contain(expected);
+    }
+
+    [Fact]
+    public void dependabot_ymlがすべてのプロジェクトを監視しセキュリティ更新を妨げないこと()
+    {
+        var projects = ProjectDirectories();
+        projects.Should().Contain("/ICCardManager/src/ICCardManager", "csproj の走査が空振りしていないこと");
+
+        Violations(File.ReadAllText(Path.Combine(RepositoryRoot, ".github", "dependabot.yml")), projects)
+            .Should().BeEmpty("違反があると、脆弱性の修正の PR が作られないことに気付けない（開発者ガイド §5.7）");
+    }
+
+    /// <summary>ソリューション配下の csproj があるディレクトリ（リポジトリのルートからの <c>/</c> 始まりのパス）。</summary>
+    private static List<string> ProjectDirectories()
+        => Directory.EnumerateFiles(TestPaths.GetSolutionRoot(), "*.csproj", SearchOption.AllDirectories)
+            .Select(f => Path.GetDirectoryName(f)!.Substring(RepositoryRoot.Length).Replace('\\', '/'))
+            .Where(d => !d.Split('/').Any(s => s is "bin" or "obj" or "node_modules" || s.StartsWith(".", StringComparison.Ordinal)))
+            .Distinct()
+            .ToList();
+
+    private static List<string> Violations(string yaml, IReadOnlyCollection<string> projects)
+    {
+        var stream = new YamlStream();
+        stream.Load(new StringReader(yaml));
+        var root = (YamlMappingNode)stream.Documents.Single().RootNode;
+        var lines = yaml.Replace("\r\n", "\n").Split('\n');
+        var violations = new List<string>();
+
+        var entries = Items(root, "updates").Cast<YamlMappingNode>()
+            .Select(e => (Ecosystem: Text(Child(e, "package-ecosystem")), Entry: e)).ToList();
+
+        // ワイルドカードは展開せず文字どおりに比べる（対象を読んで分かる形に限る）
+        var nugetDirectories = entries.Where(e => e.Ecosystem == "nuget").SelectMany(e => DirectoriesOf(e.Entry)).ToList();
+        violations.AddRange(projects.Except(nugetDirectories).Select(d => $"{d} が監視対象にない"));
+        violations.AddRange(nugetDirectories.Distinct().Except(projects).Select(d => $"{d} に csproj が無い"));
+        violations.AddRange(nugetDirectories.GroupBy(d => d).Where(g => g.Count() > 1).Select(g => $"{g.Key} が重複している"));
+
+        if (!entries.Any(e => e.Ecosystem == "github-actions" && DirectoriesOf(e.Entry).Contains("/")))
+        {
+            violations.Add("github-actions の / が監視対象にない");
+        }
+
+        foreach (var (ecosystem, entry) in entries)
+        {
+            if (Child(entry, "target-branch") != null)
+            {
+                violations.Add($"{ecosystem}: target-branch はセキュリティ更新に設定が効かなくなる");
+            }
+
+            if (Child(entry, "allow") != null)
+            {
+                violations.Add($"{ecosystem}: allow は監視対象のパッケージを絞る");
+            }
+
+            foreach (var ignore in Items(entry, "ignore").Cast<YamlMappingNode>())
+            {
+                violations.AddRange(IgnoreViolations(ignore, lines));
+            }
+        }
+
+        return violations;
+    }
+
+    private static IEnumerable<string> IgnoreViolations(YamlMappingNode ignore, string[] lines)
+    {
+        var name = Text(Child(ignore, "dependency-name"));
+        if (name.Length == 0 || name.Contains("*"))
+        {
+            yield return $"{name}: 名前にワイルドカードを使っている";
+        }
+
+        if (Child(ignore, "update-types") != null)
+        {
+            yield return $"{name}: update-types を使っている";
+        }
+
+        var versions = Items(ignore, "versions").Select(Text).ToList();
+        if (versions.Count == 0)
+        {
+            yield return $"{name}: 版の範囲（versions）が無い";
+        }
+        else if (versions.Any(v => !Regex.IsMatch(v, @"^>= [1-9][0-9]*\.[0-9]+\.[0-9]+$")))
+        {
+            yield return $"{name}: 版の範囲が下限付き（>= X.Y.Z、X は 1 以上）でない";
+        }
+
+        // Start.Line は 1 始まりなので、直前の行の添字は Line - 2
+        var previous = (int)ignore.Start.Line - 2;
+        if (previous < 0 || !lines[previous].TrimStart().StartsWith("#", StringComparison.Ordinal))
+        {
+            yield return $"{name}: 直前の行に理由のコメントが無い";
+        }
+    }
+
+    private static IEnumerable<string> DirectoriesOf(YamlMappingNode entry)
+        => Items(entry, "directories").Select(Text).Concat(Child(entry, "directory") is { } d ? new[] { Text(d) } : Array.Empty<string>());
+
+    private static IEnumerable<YamlNode> Items(YamlMappingNode map, string key)
+        => Child(map, key) is { } node ? (YamlSequenceNode)node : Enumerable.Empty<YamlNode>();
+
+    private static YamlNode? Child(YamlMappingNode map, string key)
+        => map.Children.Where(c => c.Key is YamlScalarNode k && k.Value == key).Select(c => c.Value).FirstOrDefault();
+
+    private static string Text(YamlNode? node) => (node as YamlScalarNode)?.Value ?? string.Empty;
+}
