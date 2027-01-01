@@ -19,6 +19,7 @@ $OutputEncoding = [System.Text.Encoding]::UTF8
 # パスの設定
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ProjectRoot = Split-Path -Parent $ScriptDir
+. (Join-Path $ScriptDir "pr-checks.ps1")
 $CsprojPath = Join-Path $ProjectRoot "src\ICCardManager\ICCardManager.csproj"
 $ReadmePath = Join-Path $ProjectRoot "README.md"
 $ChangelogPath = Join-Path $ProjectRoot "CHANGELOG.md"
@@ -467,33 +468,20 @@ if ($NoMerge) {
 } else {
     Write-Step "CIチェック待ち + 自動マージ"
 
-    # PRのチェック完了を待機（最大5分）
-    $maxWaitSeconds = 300
+    # PRのチェック完了を待機（最大30分。ci.yml のジョブの timeout-minutes と同じ）。
+    # main のルールセットが CI の成功を必須にしているので、完了を待たずにマージを試みても拒否される（Issue #2502）
+    $maxWaitSeconds = 1800
     $waitInterval = 15
     $elapsed = 0
-    $checksReady = $false
+    $checkState = 'pending'
 
     Write-Host "  CIチェックの完了を待機中..." -ForegroundColor Gray
 
-    while ($elapsed -lt $maxWaitSeconds) {
-        # チェックのステータスを取得
-        $checksOutput = Invoke-Gh pr checks $branchName --repo (git -C $ProjectRoot remote get-url origin) 2>&1
-        $checksExitCode = $LASTEXITCODE
-
-        if ($checksExitCode -eq 0) {
-            # すべてのチェックがpass
-            $checksReady = $true
+    while ($true) {
+        $checksOutput = @(Invoke-Gh pr checks $branchName --repo (git -C $ProjectRoot remote get-url origin) 2>&1 | ForEach-Object { "$_" })
+        $checkState = Get-PrCheckState -Lines $checksOutput
+        if ($checkState -ne 'pending' -or $elapsed -ge $maxWaitSeconds) {
             break
-        }
-
-        # チェックがまだ存在しない or 実行中かを判定
-        $checksStr = $checksOutput | Out-String
-        if ($checksStr -match 'fail|FAIL') {
-            Write-Fail "CIチェックが失敗しました"
-            Write-Host $checksStr -ForegroundColor Red
-            Write-Host "`n手動で修正後、以下でマージしてください:" -ForegroundColor Yellow
-            Write-Host "  gh pr merge $branchName --squash --delete-branch" -ForegroundColor Yellow
-            exit 1
         }
 
         Start-Sleep -Seconds $waitInterval
@@ -501,9 +489,17 @@ if ($NoMerge) {
         Write-Host "  ... ${elapsed}秒経過" -ForegroundColor Gray
     }
 
-    if (-not $checksReady) {
-        # チェックが無い場合（ブランチ保護ルールなし）も含む — 直接マージを試みる
-        Write-Warn "CIチェックが${maxWaitSeconds}秒以内に完了しませんでした。マージを試みます..."
+    if ($checkState -ne 'pass') {
+        if ($checkState -eq 'fail') {
+            Write-Fail "CIチェックが失敗しました"
+        } else {
+            Write-Fail "CIチェックが${maxWaitSeconds}秒以内に完了しませんでした"
+        }
+        Write-Host ($checksOutput -join "`n") -ForegroundColor Red
+        Write-Host "`
+CIが成功してから（失敗していれば修正または再実行の後）、以下でマージしてください:" -ForegroundColor Yellow
+        Write-Host "  gh pr merge $branchName --squash --delete-branch" -ForegroundColor Yellow
+        exit 1
     }
 
     # squashマージ + ブランチ削除

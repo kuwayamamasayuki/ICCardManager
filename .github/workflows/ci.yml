@@ -1,18 +1,13 @@
 name: CI
 
+# paths / paths-ignore で起動を絞らない（Issue #2502）。main のルールセットは下の ci-result ジョブの成功を必須にしており、
+# ワークフローが起動しないと結果が報告されず、その PR は「待機中」のままマージできなくなる。
+# 文書だけの PR で重いジョブを省く判定は、changes ジョブの中で行う。
 on:
   push:
     branches: [ main, develop ]
-    paths-ignore:
-      - 'docs/**'
-      - '**.md'
-      - '!CLAUDE.md'
   pull_request:
     branches: [ main ]
-    paths-ignore:
-      - 'docs/**'
-      - '**.md'
-      - '!CLAUDE.md'
 
 # GITHUB_TOKEN の権限は読み取りだけを最上位で宣言する（Issue #2271）。宣言が無いと既定の権限（リポジトリの設定
 # によっては write）で動く。書き込みが要るジョブだけが、ジョブ単位で理由を添えて広げる（CiWorkflowConventionTests が検査する）。
@@ -32,6 +27,45 @@ env:
   DOTNET_CLI_TELEMETRY_OPTOUT: true
 
 jobs:
+  # PR が文書（ルートの docs/ と *.md。CLAUDE.md は除く）だけを変えるかを判定する（Issue #2502）。
+  # 判定に失敗したらこのジョブが失敗し、ci-result も失敗する。push（main / develop）では判定せず常に全部を実行する。
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.scope.outputs.code }}
+
+    steps:
+    - name: Checkout
+      if: github.event_name == 'pull_request'
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        # PR の HEAD は base へマージした仮のコミット。1 つ目の親（base）との差分が PR の変更になる
+        fetch-depth: 2
+
+    # --no-renames: コードを .md へ改名した変更を「.md の変更だけ」と数えない。
+    # git diff --quiet の終了コードは 0＝差分なし・1＝差分あり・それ以外＝失敗。
+    - name: Detect change scope
+      id: scope
+      shell: pwsh
+      run: |
+        function Test-Changed([string[]]$pathspec) {
+          git diff --quiet --no-renames HEAD^1 HEAD -- $pathspec
+          if ($LASTEXITCODE -gt 1 -or $LASTEXITCODE -lt 0) { throw "git diff が終了コード $LASTEXITCODE で失敗しました。" }
+          return $LASTEXITCODE -eq 1
+        }
+        $code = $true
+        if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+          $parents = @((git rev-list --parents -n 1 HEAD) -split ' ').Count - 1
+          if ($parents -ne 2) { throw "HEAD がマージコミットではないため、PR の変更範囲を判定できません（親の数: $parents）。" }
+          $code = (Test-Changed @(':(top)', ':(top,exclude)docs', ':(top,exclude,glob)**/*.md')) -or (Test-Changed @(':(top)CLAUDE.md'))
+        }
+        $value = if ($code) { 'true' } else { 'false' }
+        Write-Host "code=$value"
+        "code=$value" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+        # Actions は最後に実行したコマンドの終了コードをステップの結果にする。git diff の「差分あり」（1）を失敗にしない
+        exit 0
+
   # テストは Release と Debug の両方で回す（Issue #2099）。#if DEBUG 側のテスト（Debug 構成でだけ
   # コンパイルされる）は Release だけでは一度も実行されない。matrix の 2 ジョブは別ランナーで
   # 並走するため、所要時間（壁時計）はほぼ増えない。
@@ -41,6 +75,8 @@ jobs:
   # どちらも無いと、デッドロックは「失敗」ではなくジョブの既定上限（6 時間）までの停止になる。
   # 通常の所要時間は 1 ジョブ 6 分前後。
   build-and-test:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
 
@@ -188,6 +224,8 @@ jobs:
         $summary -join "`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
   code-quality:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
 
@@ -242,6 +280,8 @@ jobs:
   # DB をテンプレートのコピーにした（PR #2397）後は、このジョブが PR の CI で最後に終わるジョブになっていた
   # （CI 全体 265〜293 秒のうち code-quality が 262〜291 秒）。各ステップの中身は変えていない。
   build-warnings:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
 
@@ -323,3 +363,36 @@ jobs:
         if ($total -gt 0) {
           exit 1
         }
+
+  # すべてのジョブの結果を 1 つにまとめる（Issue #2502）。main のルールセットが必須にするのはこのジョブの名前（ci-result）
+  # だけなので、名前を変えるときはルールセットも同時に変える（開発者ガイド §5.10）。
+  # スキップされたジョブは GitHub では合格として扱われるため、「changes が文書だけと判定した」ときに限ってスキップを認める。
+  # if: always() が無いと、前のジョブが失敗したときにこのジョブがスキップされ、合格として扱われる。
+  # ジョブを足したら needs にも足す（CiWorkflowConventionTests が検査する）。
+  ci-result:
+    needs: [ changes, build-and-test, code-quality, build-warnings ]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+    - name: Aggregate job results
+      shell: pwsh
+      env:
+        NEEDS: ${{ toJSON(needs) }}
+      run: |
+        $needs = ConvertFrom-Json -InputObject $env:NEEDS
+        $jobs = @($needs.PSObject.Properties | Where-Object { $_.Name -ne 'changes' })
+        $code = $needs.changes.outputs.code
+        if ($needs.changes.result -ne 'success' -or $code -notin @('true', 'false') -or $jobs.Count -eq 0) {
+          Write-Host "::error::変更範囲を判定できませんでした（changes: $($needs.changes.result)、code: '$code'）。"
+          exit 1
+        }
+        $expected = if ($code -eq 'true') { 'success' } else { 'skipped' }
+        $failed = @($jobs | Where-Object { $_.Value.result -ne $expected })
+        $jobs | ForEach-Object { Write-Host "$($_.Name): $($_.Value.result)" }
+        if ($failed.Count -gt 0) {
+          Write-Host "::error::成功していないジョブがあります: $(($failed | ForEach-Object { "$($_.Name)（$($_.Value.result)）" }) -join '、')"
+          exit 1
+        }
+        Write-Host "すべてのジョブが想定どおりの結果です（$expected）。"
