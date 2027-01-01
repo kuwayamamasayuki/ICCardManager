@@ -1,6 +1,6 @@
 ﻿# 配布物の SHA-256 チェックサム（SHA256SUMS.txt）の作成と読み書き（Issue #2268）
-# release.yml（ZIP）・publish-release.ps1（インストーラーを加えて Release 本文にも載せる）・
-# build-installer.ps1（インストーラーの隣に書き出す）から dot-source する。
+# release.yml（配布物の SHA256SUMS.txt を作る）・publish-release.ps1（添付されたものを読んで照合し、Release 本文に載せる）・
+# build-installer.ps1（手元で作ったインストーラーの隣に書き出す）から dot-source する。
 # 単体テストは Windows PowerShell 5.1 で読み込むため、このファイルは BOM 付き UTF-8 で保存し、
 # 5.1 で使えない構文（?? / 三項演算子など）を書かない。
 #
@@ -63,30 +63,6 @@ function Get-Sha256SumLineName {
         throw "SHA-256 の行の形が正しくありません（「小文字の 16 進 64 桁、空白 2 つ、ファイル名」の形にしてください）: $Line"
     }
     return $Matches['name']
-}
-
-# 既存の行に新しい行を加える。同じファイル名の既存の行は新しい行で置き換える（作り直した配布物の古いハッシュを残さない）。
-# 既存の行の並びは保ち、新しい行は末尾に加える。
-function Merge-Sha256SumLines {
-    param(
-        [AllowEmptyCollection()][AllowNull()][string[]]$Existing,
-        [Parameter(Mandatory = $true)][string[]]$New
-    )
-    $newNames = @{}
-    foreach ($line in $New) {
-        $newNames[(Get-Sha256SumLineName $line)] = $true
-    }
-    $merged = New-Object System.Collections.Generic.List[string]
-    foreach ($line in @($Existing)) {
-        if ([string]::IsNullOrWhiteSpace($line)) { continue }
-        if (-not $newNames.ContainsKey((Get-Sha256SumLineName $line))) {
-            $merged.Add($line)
-        }
-    }
-    foreach ($line in $New) {
-        $merged.Add($line)
-    }
-    return , $merged.ToArray()
 }
 
 # SHA256SUMS.txt を読む。空行は読み飛ばし、形が崩れた行は例外にする。

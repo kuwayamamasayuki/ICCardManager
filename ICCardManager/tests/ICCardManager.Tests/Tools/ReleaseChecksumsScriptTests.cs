@@ -122,51 +122,6 @@ namespace ICCardManager.Tests.Tools
             result.StdErr.Should().Contain("SHA-256 を求めるファイルが見つかりません");
         }
 
-        // ── 行の統合 ─────────────────────────────────
-
-        [Fact]
-        public void 統合_同じファイル名の既存の行は置き換え_ほかの行と並びは保つ()
-        {
-            var oldZip = new string('0', 64) + "  ICCardManager-v9.8.7.zip";
-            var other = new string('1', 64) + "  other.txt";
-            var oldExe = new string('2', 64) + "  ICCardManager_Setup_9.8.7.exe";
-            var newExe = new string('3', 64) + "  ICCardManager_Setup_9.8.7.exe";
-
-            var result = RunWithChecksums(
-                "$m = Merge-Sha256SumLines -Existing @(" + Q(oldZip) + ", " + Q(oldExe) + ", " + Q(other) + ") -New @(" + Q(newExe) + ")\n" +
-                "$m -join '|'");
-
-            result.ExitCode.Should().Be(0, result.StdErr);
-            result.StdOut.TrimEnd('\r', '\n').Should().Be(string.Join("|", oldZip, other, newExe),
-                "作り直したインストーラーの古いハッシュを残すと、正しい配布物が照合で不一致になる");
-        }
-
-        [Fact]
-        public void 統合_既存の行が無ければ新しい行だけにする()
-        {
-            var line = new string('a', 64) + "  ICCardManager_Setup_9.8.7.exe";
-
-            var result = RunWithChecksums("(Merge-Sha256SumLines -Existing @() -New @(" + Q(line) + ")) -join '|'");
-
-            result.ExitCode.Should().Be(0, result.StdErr);
-            result.StdOut.TrimEnd('\r', '\n').Should().Be(line);
-        }
-
-        [Theory]
-        [InlineData("BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD  a.zip")]  // 大文字
-        [InlineData("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad a.zip")]   // 空白 1 つ
-        [InlineData("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015a  a.zip")]   // 63 桁
-        [InlineData("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  ")]       // ファイル名なし
-        public void 統合_形の崩れた行は受け付けない(string malformed)
-        {
-            var line = new string('a', 64) + "  b.exe";
-
-            var result = RunWithChecksums("Merge-Sha256SumLines -Existing @(" + Q(malformed) + ") -New @(" + Q(line) + ")");
-
-            result.ExitCode.Should().NotBe(0, "照合できない行を Release に公開しない");
-            result.StdErr.Should().Contain("SHA-256 の行の形が正しくありません");
-        }
-
         // ── SHA256SUMS.txt の読み書き ─────────────────────────────────
 
         [Fact]
@@ -241,7 +196,7 @@ namespace ICCardManager.Tests.Tools
         // ── release.yml ─────────────────────────────────
 
         [Fact]
-        public void release_yml_チェックサムのステップがZIPのSHA256SUMSを書き_ハッシュを出力する()
+        public void release_yml_チェックサムのステップがZIPとインストーラーのSHA256SUMSを書く()
         {
             var script = ReleaseStepRun("Create checksums");
 
@@ -250,38 +205,72 @@ namespace ICCardManager.Tests.Tools
             Directory.CreateDirectory(Path.Combine(workDir, "tools"));
             File.Copy(ChecksumsScriptPath, Path.Combine(workDir, "tools", "checksums.ps1"));
             File.WriteAllBytes(Path.Combine(workDir, "ICCardManager-v9.8.7.zip"), Encoding.ASCII.GetBytes("abc"));
-            var outputPath = Path.Combine(_tempDir, "github_output.txt");
+            File.WriteAllBytes(Path.Combine(workDir, "ICCardManager_Setup_9.8.7.exe"), Encoding.ASCII.GetBytes("abc"));
 
             var result = PowerShellScriptRunner.RunCommand(
                 "$ErrorActionPreference = 'Stop'\n" +
                 "$ProgressPreference = 'SilentlyContinue'\n" +
                 "Set-Location -LiteralPath " + Q(workDir) + "\n" +
                 "$env:REF_NAME = 'v9.8.7'\n" +
-                "$env:GITHUB_OUTPUT = " + Q(outputPath) + "\n" +
+                "$env:VERSION = '9.8.7'\n" +
                 script);
 
             result.ExitCode.Should().Be(0, result.StdErr);
             File.ReadAllText(Path.Combine(workDir, "SHA256SUMS.txt"), Encoding.UTF8)
-                .Should().Be(AbcSha256 + "  ICCardManager-v9.8.7.zip\n", "ZIP の行だけを sha256sum 互換の形で書く");
-            var outputBytes = File.ReadAllBytes(outputPath);
-            outputBytes.Take(3).Should().NotEqual(new byte[] { 0xEF, 0xBB, 0xBF }, "GITHUB_OUTPUT は BOM なしの UTF-8 で読まれる");
-            new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(outputBytes).Should().Be("ZIP_SHA256=" + AbcSha256 + "\n",
-                "本文に載せるハッシュをステップの出力にする。シェルの既定の符号化（Windows PowerShell 5.1 の >> は UTF-16）に左右されない書き方であること");
+                .Should().Be(AbcSha256 + "  ICCardManager-v9.8.7.zip\n" + AbcSha256 + "  ICCardManager_Setup_9.8.7.exe\n",
+                    "publish-release.ps1 は、この 2 行がこの順にあることを確かめる");
         }
 
-        [Fact]
-        public void release_yml_チェックサムのステップはpwshで実行し_出力の符号化をシェルに委ねない()
+        [Theory]
+        [InlineData("trial", "9.8.7", "9.8.7")]            // 試走は csproj の版
+        [InlineData("v9.8.7", "9.8.7", "9.8.7")]
+        [InlineData("v9.8.7-rc1", "9.8.7", "9.8.7-rc1")]   // プレリリースのタグ
+        [InlineData("v9.8.8", "9.8.7", null)]
+        [InlineData("v9.8.7.1", "9.8.7", null)]
+        public void release_yml_版はタグとcsprojが一致するときだけ出力する(string refName, string csprojVersion, string? expected)
         {
-            var step = ReleaseSteps().Single(s => Scalar(s, "name") == "Create checksums");
+            var workDir = Path.Combine(_tempDir, "version");
+            var outputPath = Path.Combine(_tempDir, "github_output.txt");
+            Directory.CreateDirectory(Path.Combine(workDir, "src", "ICCardManager"));
+            File.WriteAllText(
+                Path.Combine(workDir, "src", "ICCardManager", "ICCardManager.csproj"),
+                "<Project><PropertyGroup><A>1</A></PropertyGroup><PropertyGroup><Version>" + csprojVersion + "</Version></PropertyGroup></Project>");
 
-            Scalar(step, "shell").Should().Be("pwsh", "関数ファイルは 5.1 でも読めるが、ワークフローは pwsh 7 で実行する");
-            var run = Scalar(step, "run")!;
-            Regex.IsMatch(run, @">>\s*\$env:GITHUB_OUTPUT").Should().BeFalse("リダイレクトの符号化はシェルの版で変わる");
-            run.Should().Contain("[System.IO.File]::AppendAllText($env:GITHUB_OUTPUT,");
+            var result = PowerShellScriptRunner.RunCommand(
+                "$ErrorActionPreference = 'Stop'\n" +
+                "Set-Location -LiteralPath " + Q(workDir) + "\n" +
+                "$env:REF_NAME = " + Q(refName) + "\n" +
+                "$env:GITHUB_OUTPUT = " + Q(outputPath) + "\n" +
+                ReleaseStepRun("Resolve version"));
+
+            (result.ExitCode == 0).Should().Be(expected != null, result.StdErr);
+            if (expected == null)
+            {
+                result.StdErr.Should().Contain("一致しません");
+                File.Exists(outputPath).Should().BeFalse();
+            }
+            else
+            {
+                File.ReadAllBytes(outputPath).Should().Equal(Encoding.ASCII.GetBytes("VERSION=" + expected + "\n"), "GITHUB_OUTPUT は BOM なしの UTF-8 で読まれる");
+            }
         }
 
         [Fact]
-        public void release_yml_SHA256SUMSを添付し_本文にZIPのハッシュを載せる()
+        public void release_yml_インストーラーは版を固定した道具で作ること()
+        {
+            var steps = ReleaseSteps();
+            var names = steps.Select(s => Scalar(s, "name")).ToList();
+            var run = ReleaseStepRun("Build installer");
+
+            names.IndexOf("Build installer").Should().BeGreaterThan(names.IndexOf("Create ZIP")).And.BeLessThan(names.IndexOf("Create checksums"));
+            run.Should().Contain("./tools/install-build-tools.ps1 -Directory");
+            run.Should().Contain("-IsccPath $tools.IsccPath -SofficePath $tools.SofficePath", "ランナーに入っている版は予告なく変わる");
+            run.Should().Contain("$env:PATH = \"$($tools.PandocDirectory);$env:PATH\"");
+            run.Should().NotContain("-Skip", "マニュアルの変換やビルドを飛ばしたものを配布しない");
+        }
+
+        [Fact]
+        public void release_yml_配布物に来歴の証明を付けてから_すべてを下書きに添付する()
         {
             var steps = ReleaseSteps();
             var names = steps.Select(s => Scalar(s, "name")).ToList();
@@ -292,18 +281,30 @@ namespace ICCardManager.Tests.Tools
             zipIndex.Should().BeGreaterThan(0);
             checksumIndex.Should().BeGreaterThan(zipIndex, "ZIP を作ったあとにハッシュを求める");
             uploadIndex.Should().BeGreaterThan(checksumIndex, "ハッシュを求めたあとに受け渡す");
-            Scalar(steps[checksumIndex], "id").Should().Be("checksums", "ジョブの出力はこの id の出力を参照する");
 
-            // ビルドと Release の作成は別のジョブで、成果物はアーティファクト、ハッシュはジョブの出力で受け渡す（Issue #2504）
+            // ビルドと Release の作成は別のジョブで、成果物はアーティファクトで受け渡す（Issue #2504）
             var upload = (YamlMappingNode)Child(steps[uploadIndex], "with");
             Lines(Scalar(upload, "path")!).Should().Equal(
-                new[] { "ICCardManager/ICCardManager-${{ github.ref_name }}.zip", "ICCardManager/SHA256SUMS.txt" },
+                new[]
+                {
+                    "ICCardManager/ICCardManager-${{ env.REF_NAME }}.zip",
+                    "ICCardManager/ICCardManager_Setup_${{ steps.version.outputs.VERSION }}.exe",
+                    "ICCardManager/SHA256SUMS.txt",
+                },
                 "作業ディレクトリ ICCardManager に書いたファイルを、リポジトリのルートからのパスで渡す");
             Scalar(upload, "if-no-files-found").Should().Be("error");
-            Scalar((YamlMappingNode)Child(ReleaseJob("build-release"), "outputs"), "zip-sha256")
-                .Should().Be("${{ steps.checksums.outputs.ZIP_SHA256 }}");
+            Scalar((YamlMappingNode)Child(ReleaseJob("build-release"), "outputs"), "version")
+                .Should().Be("${{ steps.version.outputs.VERSION }}");
 
-            Scalar(ReleaseJob("create-release"), "needs").Should().Be("build-release");
+            // 来歴の証明は、受け取ったファイルすべてに付ける。Release はその後に作る（証明に失敗した配布物を載せない。Issue #2506）
+            var attestSteps = ReleaseSteps("attest");
+            attestSteps.Select(s => Scalar(s, "name")).Should().Equal("Download release files", "Attest build provenance");
+            var attestDownload = (YamlMappingNode)Child(attestSteps[0], "with");
+            Scalar(attestDownload, "name").Should().Be(Scalar(upload, "name"));
+            Scalar((YamlMappingNode)Child(attestSteps[1], "with"), "subject-path").Should().Be(Scalar(attestDownload, "path") + "/*");
+
+            ((YamlSequenceNode)Child(ReleaseJob("create-release"), "needs")).Children.Cast<YamlScalarNode>().Select(n => n.Value)
+                .Should().Equal("build-release", "attest");
             var releaseSteps = ReleaseSteps("create-release");
             releaseSteps.Select(s => Scalar(s, "name")).Should().Equal("Download release files", "Create Release");
             var download = (YamlMappingNode)Child(releaseSteps[0], "with");
@@ -312,13 +313,15 @@ namespace ICCardManager.Tests.Tools
             var with = (YamlMappingNode)Child(releaseSteps[1], "with");
             var folder = Scalar(download, "path");
             Lines(Scalar(with, "files")!).Should().Equal(
-                new[] { folder + "/ICCardManager-${{ github.ref_name }}.zip", folder + "/SHA256SUMS.txt" },
+                new[]
+                {
+                    folder + "/ICCardManager-${{ github.ref_name }}.zip",
+                    folder + "/ICCardManager_Setup_${{ needs.build-release.outputs.version }}.exe",
+                    folder + "/SHA256SUMS.txt",
+                },
                 "受け取ったファイルをすべて Release に添付する");
             Scalar(with, "fail_on_unmatched_files").Should().Be("true");
             Scalar(with, "draft").Should().Be("true", "公開すると変更できないので、そろえて照合してから publish-release.ps1 が公開する（Issue #2505）");
-            var body = Scalar(with, "body")!;
-            body.Should().Contain("${{ needs.build-release.outputs.zip-sha256 }}  ICCardManager-${{ github.ref_name }}.zip");
-            body.Should().Contain("Get-FileHash -Algorithm SHA256");
         }
 
         // ── Release のアセットの添付の確認 ─────────────────────────────────
@@ -342,12 +345,12 @@ namespace ICCardManager.Tests.Tools
         }
 
         [Fact]
-        public void 公開スクリプト_Releaseの存在ではなくSHA256SUMSの添付を待ってから取得する()
+        public void 公開スクリプト_Releaseの存在ではなく配布物すべての添付を待ってから取得する()
         {
             var text = ScriptCode(PublishScriptPath);
 
             var view = text.IndexOf("$assetsJson = Invoke-Gh release view $TagName --json \"assets,isDraft\"", StringComparison.Ordinal);
-            var test = text.IndexOf("Test-ReleaseAssetUploaded -ViewJson ($assetsJson -join \"`n\") -Name $Sha256SumsFileName", StringComparison.Ordinal);
+            var test = text.IndexOf("Test-ReleaseAssetUploaded -ViewJson ($assetsJson -join \"`n\") -Name $_) })\n        if ($missing.Count -eq 0) {", StringComparison.Ordinal);
             var notReady = text.IndexOf("if (-not $assetReady) {", StringComparison.Ordinal);
             var download = text.IndexOf("release download $TagName", StringComparison.Ordinal);
 
@@ -364,31 +367,14 @@ namespace ICCardManager.Tests.Tools
         // ── publish-release.ps1 / build-installer.ps1（静的検査）─────────────────────────────────
 
         [Fact]
-        public void 公開スクリプト_ReleaseのSHA256SUMSにインストーラーの行を加えて本文とアップロードに使う()
+        public void 公開スクリプト_配布物を作らず_アップロードもしない()
         {
             var text = ScriptCode(PublishScriptPath);
 
-            var download = text.IndexOf("release download $TagName --pattern $Sha256SumsFileName", StringComparison.Ordinal);
-            var merge = text.IndexOf("Merge-Sha256SumLines -Existing $releaseChecksums -New @(Get-Sha256SumLine -Path $InstallerOutput)", StringComparison.Ordinal);
-            var write = text.IndexOf("Write-Sha256SumsFile -Path $checksumsFile -Lines $checksums", StringComparison.Ordinal);
-            var body = text.IndexOf("New-ReleaseNotesBody -Version $Version -Section $releaseNotes -ChangelogUrl $changelogUrl -Checksums $checksums", StringComparison.Ordinal);
-            var upload = text.IndexOf("release upload $TagName (ConvertTo-WslPath $InstallerOutput) (ConvertTo-WslPath $checksumsFile) --clobber", StringComparison.Ordinal);
-
-            download.Should().BeGreaterThan(0, "release.yml が添付した ZIP の行を取り込む");
-            merge.Should().BeGreaterThan(download);
-            write.Should().BeGreaterThan(merge);
-            body.Should().BeGreaterThan(write, "Release 本文は release.yml の本文を置き換えるので、本文にもハッシュを載せ直す");
-            upload.Should().BeGreaterThan(body, "インストーラーの行を加えた SHA256SUMS.txt で上書きする");
-            var edit = text.IndexOf("release edit $TagName --notes-file", StringComparison.Ordinal);
-            edit.Should().BeGreaterThan(upload,
-                "アップロードを本文の書き換えより先に行う（先に本文を書き換えると、アップロードの失敗で本文のハッシュと添付が食い違ったまま公開される）");
-
-            // 取得に失敗したまま進むと、インストーラーの行だけのファイルで ZIP の行を上書きする
-            var check = text.IndexOf("if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $checksumsFile))", download, StringComparison.Ordinal);
-            check.Should().BeGreaterThan(download).And.BeLessThan(merge, "SHA256SUMS.txt を取得できたかを統合の前に確かめる");
-            text.Substring(check, text.IndexOf("try {", check, StringComparison.Ordinal) - check).Should().Contain("exit 1",
-                "SHA256SUMS.txt を取得できなければ止まること");
-            text.Substring(download, merge - download).Should().Contain("ICCardManager-${TagName}.zip", "ZIP の行があることを確かめる");
+            text.Should().NotContain("build-installer", "開発者の PC で作ったものを配布しない（Issue #2506）");
+            text.Should().NotContain("release upload", "来歴の証明は release.yml が作ったファイルに付くので、差し替えると一致しなくなる");
+            text.Should().Contain("New-ReleaseNotesBody -Version $Version -Section $releaseNotes -ChangelogUrl $changelogUrl -Checksums $checksums",
+                "Release 本文は release.yml の本文を置き換えるので、SHA256SUMS.txt のハッシュを載せる");
         }
 
         [Fact]

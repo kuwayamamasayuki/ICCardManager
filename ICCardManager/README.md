@@ -171,11 +171,12 @@ dotnet publish src/ICCardManager/ICCardManager.csproj -c Release
 
 ### インストーラーのビルド
 
-配布用インストーラーを作成できます。
+手元で動作を確かめるためのインストーラーを作成できます。配布するインストーラーは、リリース時に GitHub Actions が作ります（`docs/DISTRIBUTION.md`）。
 
 #### 前提条件
 
 - [Inno Setup 6](https://jrsoftware.org/isinfo.php)（**6.7.0 以降**。古い版では `.iss` の版の検査でコンパイルが止まる。Issue #2261）がインストールされていること
+- [pandoc](https://pandoc.org/) と Microsoft Word（マニュアルの変換用）がインストールされていること。無いときはインストーラーを作らずに止まる（マニュアルが最新でなくてよい動作確認では、以前に変換した .docx があれば `-SkipManuals` を付けて変換を省ける）
 
 #### ビルド手順
 

@@ -1,7 +1,7 @@
 # リリース一括実行スクリプト
 # 使用方法: pwsh.exe -File tools/release.ps1 -Version 1.25.1 [-DryRun] [-Force]
 #
-# バージョンバンプ → PR作成 → CIチェック待ち → マージ → タグ → ビルド → GitHub Release を一括実行
+# バージョンバンプ → PR作成 → CIチェック待ち → マージ → タグ → GitHub Release の公開を一括実行
 
 param(
     [Parameter(Mandatory = $true)]
@@ -54,10 +54,10 @@ if ($DryRun) {
 }
 
 # ─────────────────────────────────────────────────
-# Phase 2: タグ + ビルド + GitHub Release
+# Phase 2: タグ + GitHub Release（配布物は release.yml が作る。Issue #2506）
 # ─────────────────────────────────────────────────
 
-Write-Host "`n━━━ Phase 2/2: タグ + ビルド + GitHub Release ━━━" -ForegroundColor Magenta
+Write-Host "`n━━━ Phase 2/2: タグ + GitHub Release ━━━" -ForegroundColor Magenta
 
 $publishArgs = @("-File", $PublishScript, "-Version", $Version)
 if ($Force) {
@@ -67,7 +67,7 @@ if ($Force) {
 & pwsh.exe @publishArgs
 if ($LASTEXITCODE -ne 0) {
     Write-Host "`n✗ Phase 2 が失敗しました。" -ForegroundColor Red
-    Write-Host "  リカバリ: pwsh.exe -File tools/publish-release.ps1 -Version ${Version} [-SkipTag] [-SkipBuild]" -ForegroundColor Yellow
+    Write-Host "  リカバリ: pwsh.exe -File tools/publish-release.ps1 -Version ${Version} [-SkipTag]" -ForegroundColor Yellow
     Write-Host "  （再実行できるのは Release が下書きの間だけです。公開後は版を上げて出し直してください）" -ForegroundColor Yellow
     exit 1
 }

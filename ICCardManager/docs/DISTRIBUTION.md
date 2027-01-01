@@ -63,10 +63,12 @@ publish/
 
 ## インストーラーの作成
 
+> **配布するインストーラーは `release.yml` が GitHub Actions で作ります**（Issue #2506。下記「リリース手順」）。以下は、手元で動作を確かめるための作り方です。手元で作ったものは配布しません（来歴の証明が付かないため）。
+
 ### 前提条件
 
 - [Inno Setup 6](https://jrsoftware.org/isinfo.php)（**6.7.0 以降**。古い版では `.iss` の版の検査でコンパイルが止まる。Issue #2261）がインストールされていること
-- Inno Setup のパスが環境変数に登録されていること（通常はインストール時に自動設定）
+- [pandoc](https://pandoc.org/) と Microsoft Word（マニュアルの変換用）。無いとき・変換に失敗したときは、インストーラーを作らずに止まる（以前の版のマニュアルを同梱しないため）。マニュアルが最新でなくてよい動作確認では、以前に変換した .docx があれば `-SkipManuals` を付けて変換を省ける
 
 ### 作成手順
 
@@ -81,6 +83,9 @@ cd installer
 
 # または、ビルド済みのpublishフォルダを使用する場合
 .\build-installer.ps1 -SkipBuild
+
+# マニュアルを変換しない場合（動作確認用。手元に残っている .docx / .pdf がそのまま入る）
+.\build-installer.ps1 -SkipManuals
 
 # バージョンを明示的に指定する場合
 .\build-installer.ps1 -Version "1.0.7"
@@ -234,22 +239,24 @@ installer/output/ICCardManager_Setup_1.0.7.exe
 2. `README.md` の「更新履歴」セクションに新バージョンのエントリを追加
 3. マニュアル `.md` ファイルの `**バージョン**: X.Y.Z` 行を更新（GitHub閲覧用）
 4. コミット・プッシュ → PR → mainにマージ
-5. タグ作成・プッシュ: `git tag vX.Y.Z && git push origin vX.Y.Z`
-6. タグの push で `release.yml` が Release を**下書き**で作る（ZIP と `SHA256SUMS.txt` を添付。Issue #2505）
 
-### Phase 2: インストーラービルド（Windows PowerShell）
+### Phase 2: ビルドと公開
 
-> **重要**: 以下は必ずWindowsネイティブのPowerShellから実行してください。
-> WSLから `powershell.exe` を呼び出すと日本語ファイル名が文字化けし、
-> マニュアル変換が失敗します。
+5. `release.yml`・`tools/install-build-tools.ps1`・マニュアルの変換スクリプトを変えた後の最初のリリースでは、タグを打つ前に main で試走する: `gh workflow run release.yml --ref main`（Release は作られない）
+6. `pwsh.exe -File ./tools/publish-release.ps1 -Version X.Y.Z` を実行する。次をまとめて行う
+   1. タグを作成してプッシュする
+   2. `release.yml` が ZIP・インストーラー・`SHA256SUMS.txt` を作り、来歴の証明を付け、**下書き**の Release に添付するのを待つ
+   3. Release 本文をそろえ、添付ファイルの SHA-256 と来歴の証明を検証する
+   4. 公開する
+7. Release ページに「Immutable」と表示されていることを確かめる
 
-7. Windows PowerShell を開き、`installer/` ディレクトリに移動
-8. `.\build-installer.ps1` を実行（マニュアル変換 + インストーラー作成を自動実行）。インストーラーの隣に SHA-256 の `ICCardManager_Setup_X.Y.Z.exe.sha256` も書き出される
-9. `gh release upload vX.Y.Z .\output\ICCardManager_Setup_X.Y.Z.exe` でインストーラーをアップロード
-
-> **SHA-256（Issue #2268）**: 通常は `tools/publish-release.ps1` が、release.yml の添付した `SHA256SUMS.txt`（ZIP の行）にインストーラーの行を加えて上書きアップロードし、Release 本文にも両方のハッシュを載せる。手作業でアップロードした場合は `SHA256SUMS.txt` にインストーラーの行が無いので、`publish-release.ps1 -Version X.Y.Z -SkipTag -SkipBuild` を実行して揃え、公開する。
+> **公開は最後に 1 回だけ（Issue #2505）**: 公開した Release の添付ファイルとタグは変更できない（GitHub の immutable releases）。GitHub の画面の「Publish release」で先に公開しない。途中で止まったら、原因を直して `-SkipTag` を付けて再実行する。公開後に誤りが見つかったら、版を上げて出し直す。
 >
-> **公開は最後に 1 回だけ（Issue #2505）**: 公開した Release の添付ファイルとタグは変更できない（GitHub の immutable releases）。GitHub の画面の「Publish release」で先に公開しない。公開後に誤りが見つかったら、版を上げて出し直す。照合手順は IT担当者ガイド §8.6
+> **GitHub CLI は新しい版が要る（Issue #2506）**: 来歴の証明を検証する `gh attestation verify` を使う。古い gh（Ubuntu 標準のパッケージなど）では、タグを打つ前に止まる。[公式の配布元](https://cli.github.com/)から入れ直す。
+>
+> **手元でビルドしたものに差し替えない**: 来歴の証明が一致せず、公開の前に止まる。
+>
+> 受け取った側の照合手順は IT担当者ガイド §8.6
 
 > **補足**: `build-installer.ps1` は `.csproj` からバージョンを自動取得し、
 > マニュアルの `.docx` に正しいバージョンを注入します（`-Force -Version` オプション）。

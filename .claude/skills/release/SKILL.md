@@ -42,8 +42,8 @@ pwsh.exe -File ./tools/release.ps1 -Version X.Y.Z
 ```
 - Phase 1: バージョンバンプ → PR作成 → CIチェック待ち → squashマージ → main最新化
   - CI の完了は最大 30 分待つ。失敗・時間切れのときはマージせずに止まるので、CI の成功後に表示されたコマンドでマージし、Phase 2 だけを実行する（CI の成功は main のルールセットの条件。Issue #2502）
-- Phase 2: タグ → インストーラービルド → 下書きの GitHub Release を更新（リリースノート+exe+SHA256SUMS.txt）→ 添付ファイルの照合 → 公開
-  - **公開した Release は変更できない**（添付ファイルとタグ。Issue #2505）。リカバリ（`-SkipTag` / `-SkipBuild`）は下書きの間だけ使える。公開後の誤りは版を上げて出し直す
+- Phase 2: タグ → `release.yml` が ZIP・インストーラー・SHA256SUMS.txt を作り、来歴の証明を付けて下書きの GitHub Release に添付するのを待つ → リリースノートを設定 → 添付ファイルの SHA-256 と来歴の証明を検証 → 公開（Issue #2506。手元ではビルドしない）
+  - **公開した Release は変更できない**（添付ファイルとタグ。Issue #2505）。リカバリ（`-SkipTag`）は下書きの間だけ使える。公開後の誤りは版を上げて出し直す
 - `-DryRun` でCHANGELOG生成と差分プレビューのみ
 - `-Force` でタグ作成時の確認プロンプトをスキップ
 
@@ -52,17 +52,14 @@ pwsh.exe -File ./tools/release.ps1 -Version X.Y.Z
 # Phase 1 だけ（-NoMerge で手動マージにもできる）
 pwsh.exe -File ./tools/bump-version.ps1 -NewVersion X.Y.Z
 
-# Phase 2 だけ（-SkipTag / -SkipBuild で途中再開可能）
-pwsh.exe -File ./tools/publish-release.ps1 -Version X.Y.Z [-SkipTag] [-SkipBuild]
+# Phase 2 だけ（-SkipTag で途中再開可能）
+pwsh.exe -File ./tools/publish-release.ps1 -Version X.Y.Z [-SkipTag]
 ```
 
 ### リカバリ例
 ```bash
-# タグは済み、ビルドからやり直し
+# タグは済み、release.yml の待機からやり直し
 pwsh.exe -File ./tools/publish-release.ps1 -Version X.Y.Z -SkipTag
-
-# ビルドも済み、リリースアップロードだけ
-pwsh.exe -File ./tools/publish-release.ps1 -Version X.Y.Z -SkipTag -SkipBuild
 ```
 
 ## 手動リリース（参考）
@@ -87,32 +84,21 @@ git checkout -b chore/bump-version-X.Y.Z
 
 コミット → プッシュ → PR作成 → マージ。
 
-### 2. Tag & Build
+### 2. タグ・ビルド・公開
 ```bash
 git checkout main && git pull
-git tag vX.Y.Z
-git push origin vX.Y.Z
+pwsh.exe -File ./tools/publish-release.ps1 -Version X.Y.Z
 ```
-
-インストーラービルド:
-```bash
-pwsh.exe -ExecutionPolicy Bypass -File ./installer/build-installer.ps1 -Version X.Y.Z
-```
-
-### 3. GitHub Release
-```bash
-gh release edit vX.Y.Z --notes-file <本文のファイル>   # stdin（--notes-file -）では渡さない
-gh release view vX.Y.Z --json body -q '.body | length'   # 0 でないことを確かめる
-gh release upload vX.Y.Z "installer/output/ICCardManager_Setup_X.Y.Z.exe" --clobber
-```
-手作業でアップロードすると、`SHA256SUMS.txt` にインストーラーの行が無く、本文にもハッシュが載らない。最後に `pwsh.exe -File ./tools/publish-release.ps1 -Version X.Y.Z -SkipTag -SkipBuild` を実行して揃え、公開する（下記「SHA-256」）。GitHub の画面の「Publish release」で先に公開しないこと
+手作業で公開しない（GitHub の画面の「Publish release」も使わない）。SHA-256 と来歴の証明を検証してから公開するのは `publish-release.ps1` だけ。手元で作ったインストーラーに差し替えると、検証で止まる。
 
 ## 補足
-- `build-installer.ps1` はクリーンビルド、dotnet publish、マニュアル変換(-NoMermaid)、Inno Setupを一括実行
-- `release.yml` GitHub Action は `v*` タグpushで、ZIP を添付した Release を**下書きで**自動作成（公開は `publish-release.ps1`）
-- `release.yml` を変更した後は、タグを打つ前に main で試走できる（`gh workflow run release.yml --ref main`）。試走は復元〜テスト〜発行〜ZIP 作成〜アーティファクトへの受け渡しまで（`build-release` ジョブ）で、GitHub Release は作らない（Issue #2116）
-- `release.yml` は、ビルドの `build-release`（読み取りだけ）と Release を作る `create-release`（書き込み）の 2 ジョブ（Issue #2504）。`create-release` だけが失敗したときは Actions の「Re-run failed jobs」で作り直せる（成果物の保持は 7 日）
-- 順序: Version bump PR → マージ → Tag → Build → GitHub Release（下書き → 照合 → 公開）
+- `build-installer.ps1` はクリーンビルド、dotnet publish、マニュアル変換(-NoMermaid)、Inno Setupを一括実行。配布用は `release.yml` が GitHub Actions で実行する。手元では動作確認用
+- インストーラー作成の道具（Inno Setup・pandoc・LibreOffice）は `tools/install-build-tools.ps1` に版と SHA-256 を固定している。版の上げ方は同ファイルの先頭
+- **gh は `gh attestation verify` の使える新しい版が要る**（Issue #2506）。古いと、タグを打つ前に止まる。Ubuntu 標準のパッケージは古いので、https://cli.github.com/ から入れる
+- `release.yml` GitHub Action は `v*` タグpushで、ZIP・インストーラー・SHA256SUMS.txt を添付した Release を**下書きで**自動作成（公開は `publish-release.ps1`）
+- **`release.yml`・`install-build-tools.ps1`・マニュアルの変換を変更した後は、タグを打つ前に main で試走する**（`gh workflow run release.yml --ref main`）。試走は復元〜テスト〜発行〜ZIP とインストーラーの作成〜アーティファクトへの受け渡しまで（`build-release` ジョブ）で、来歴の証明と GitHub Release は作らない（Issue #2116）。インストーラーは実行結果のページの Artifacts から取得して確かめられる
+- `release.yml` は、ビルドの `build-release`（読み取りだけ）・来歴の証明を付ける `attest`・Release を作る `create-release`（書き込み）の 3 ジョブ（Issue #2504・Issue #2506）。`attest` か `create-release` だけが失敗したときは Actions の「Re-run failed jobs」で作り直せる（成果物の保持は 7 日）
+- 順序: Version bump PR → マージ → Tag → release.yml（ビルド → 証明 → 下書き）→ 検証 → 公開
 
 ## 開発者ガイド §2.5「アーキテクチャの発展」の更新（Issue #1472 対策）
 
@@ -150,13 +136,12 @@ gh release upload vX.Y.Z "installer/output/ICCardManager_Setup_X.Y.Z.exe" --clob
 - **PowerShell バージョン**: `pwsh.exe`（7系）を使用。`powershell.exe`（5.1）では構文エラーになる
 - **WSL2 パス**: スクリプト呼び出しは `./tools/release.ps1` 形式で。bare path だと Windows 側で解決できない
 - **タグ重複**: 失敗リトライ時、タグ `vX.Y.Z` が既に存在する場合は `-SkipTag` で既存タグをスキップ
-- **ISCC.exe パス**: `settings.local.json` の許可パスと実際のインストール先が一致していること
-- **リリースノートの本文（Issue #2246）**: `publish-release.ps1` は本文を一時ファイルで `gh release edit --notes-file` へ渡し、`gh release view --json body` で読み戻して内容を照合する（本文を組み立てられるかはタグを打つ前に確かめる）。**終了コードは成功の根拠にしない**（stdin で渡していた頃は本文が届かず、gh は空の本文を終了コード 0 で受け付けて v2.9.5〜v2.11.0 の本文が空のまま残った）。照合に失敗したら一時ファイル（`installer/output/release-notes-X.Y.Z.md`）が残るので、原因を直して `-SkipTag -SkipBuild` で再実行する。手作業で直す場合も、本文を設定したら `gh release view vX.Y.Z --json body -q '.body | length'` で 0 でないことを確かめる
-- **SHA-256（Issue #2268）**: `release.yml` が ZIP の行だけの `SHA256SUMS.txt` を Release に添付し、`publish-release.ps1` がそれを取得してインストーラーの行を加え、`--clobber` で上書きアップロードしてから、本文（「SHA-256（改ざんの確認）」欄）に載せる（アップロードの失敗で本文と添付が食い違わないよう、アップロードが先）。Release の存在ではなく `SHA256SUMS.txt` の添付が済むまで待つ（`-ReleaseWaitSeconds` が上限）。待ち切れない・取得できない（release.yml が添付していない）と止まるので、Actions の「Create checksums」ステップを確認して `-SkipTag -SkipBuild` で再実行する。公開後は Release ページで、本文の 2 行と `SHA256SUMS.txt` の中身が一致し、ダウンロードした exe・ZIP の `Get-FileHash -Algorithm SHA256` とも一致することを確かめる。形式と計算は `tools/checksums.ps1` の 1 か所にある（ハッシュは .NET の SHA256 で計算し、Get-FileHash は使わない。5.1 では PSModulePath によって読み込めないため）。**公開の前に同じタグで release.yml を再実行すると**、`SHA256SUMS.txt` が ZIP の行だけで上書きされ本文も雛形に戻るので、`publish-release.ps1 -Version X.Y.Z -SkipTag -SkipBuild` をもう一度実行して揃える。公開した後は release.yml を再実行しない（添付ファイルの差し替えは GitHub に拒否されるが、本文は雛形に戻り得る）
-  - #2268 より前に作ったタグには `publish-release.ps1 -SkipTag -SkipBuild` を使えない（Release に `SHA256SUMS.txt` が添付されていないため、上限まで待って止まる）
-- **公開の照合（Issue #2505）**: 添付ファイルは ZIP・インストーラー・`SHA256SUMS.txt` の 3 つちょうどで、GitHub に載っている中身のハッシュが一致しなければ公開しない。「変更できない状態（immutable）になっていません」と警告されたら、リポジトリの設定（immutable releases）が外れている
+- **リリースノートの本文（Issue #2246）**: `publish-release.ps1` は本文を一時ファイルで `gh release edit --notes-file` へ渡し、`gh release view --json body` で読み戻して内容を照合する（本文を組み立てられるかはタグを打つ前に確かめる）。**終了コードは成功の根拠にしない**（stdin で渡していた頃は本文が届かず、gh は空の本文を終了コード 0 で受け付けて v2.9.5〜v2.11.0 の本文が空のまま残った）。照合に失敗したら一時ファイル（`installer/output/release-notes-X.Y.Z.md`）が残るので、原因を直して `-SkipTag` で再実行する。手作業で直す場合も、本文を設定したら `gh release view vX.Y.Z --json body -q '.body | length'` で 0 でないことを確かめる
+- **SHA-256（Issue #2268）**: `release.yml` が ZIP とインストーラーの 2 行の `SHA256SUMS.txt` を Release に添付し、`publish-release.ps1` がそれを取得して本文（「SHA-256（改ざんの確認）」欄）に載せる。Release の存在ではなく 3 つのファイルの添付が済むまで待つ（`-ReleaseWaitSeconds` が上限）。待ち切れないと止まるので、Actions の結果を確認して `-SkipTag` で再実行する。形式と計算は `tools/checksums.ps1` の 1 か所にある（ハッシュは .NET の SHA256 で計算し、Get-FileHash は使わない。5.1 では PSModulePath によって読み込めないため）。**公開の前に同じタグで release.yml を再実行すると**、添付ファイルが作り直され本文も雛形に戻るので、`publish-release.ps1 -Version X.Y.Z -SkipTag` をもう一度実行する。公開した後は release.yml を再実行しない（添付ファイルの差し替えは GitHub に拒否されるが、本文は雛形に戻り得る）
+- **公開の照合（Issue #2505）**: 添付ファイルは ZIP・インストーラー・`SHA256SUMS.txt` の 3 つちょうどで、GitHub に載っている中身のハッシュが一致しなければ公開しない。リポジトリの設定（immutable releases）が外れているときも公開しない
+- **来歴の証明（Issue #2506）**: 3 つのファイルが、そのタグのコミットから `release.yml` が GitHub のランナーで作ったものであることを `gh attestation verify` で検証する。失敗したら、`attest` ジョブの結果と、ファイルが差し替えられていないかを確かめる。検証を外して公開しない
 - **本文の上限は 125,000 文字**: 超えると `release-notes.ps1` が分類行と各項目の見出し行（行頭の `- `）だけに絞り、タグ時点の CHANGELOG へのリンクを添える。見出しだけでも超えるときは収まる分だけ載せて「ほか N 件」と示す。組み立ては `release-notes.ps1` の 1 か所にあるので、雛形（動作環境など）を変えるときはそこを直す
-- **GitHub Release の作成待ち**: `release.yml` は 3〜6 分かかる。`publish-release.ps1` は既定で最大 900 秒待つ（`-ReleaseWaitSeconds` で変更可）。待ち切れずに止まったら、Release の作成を確かめてから `-SkipTag -SkipBuild` で再開する
+- **GitHub Release の作成待ち**: `release.yml` はインストーラーの作成を含めて 8 分前後かかる。`publish-release.ps1` は既定で最大 3600 秒待つ（`-ReleaseWaitSeconds` で変更可）。待ち切れずに止まったら、Release の作成を確かめてから `-SkipTag` で再開する
 - **CHANGELOG.md の `### Unreleased`**: `bump-version.ps1` は既存 `### Unreleased` セクションを検出すると、見出しを `### vX.Y.Z (date)` にリネームする。Unreleased に本文があればそれを正典として採用し、コミットメッセージからの自動生成エントリは破棄する（本文が空のときだけ自動生成を採用）。Unreleased が存在しない場合は「# 更新履歴」直後に新規セクションを挿入する従来挙動。
 
 ## CHANGELOG.md `### Unreleased` 運用ルール

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
@@ -491,6 +492,163 @@ namespace ICCardManager.Tests.Tools
                     e.GetProperty("Docx").GetString()!,
                     e.GetProperty("Pdf").GetString()!))
                 .ToList();
+        }
+
+        [Theory]
+        [InlineData("echo pdf> \"%~1\\%~n2.pdf\"", 0)]
+        [InlineData("exit /b 3", 1)]
+        [InlineData("exit /b 0", 1)]   // soffice は失敗しても終了コード 0 を返すことがある
+        public void PDF変換_LibreOfficeで変換し_新しいPDFができたときだけ成功とする(string sofficeBody, int expectedExitCode)
+        {
+            CopyPdfScriptToTemp();
+            Touch("ユーザーマニュアル概要版.docx", new DateTime(2026, 10, 1, 9, 0, 0));
+            Touch("ユーザーマニュアル概要版.pdf", new DateTime(2026, 9, 1, 9, 0, 0)); // 以前の版の PDF
+            var soffice = WriteFakeSoffice(sofficeBody);
+
+            var result = RunPdfScript("-Target", "user-summary", "-Force", "-SofficePath", soffice);
+
+            result.ExitCode.Should().Be(expectedExitCode, result.StdOut + result.StdErr);
+            result.StdOut.Should().NotContain(WordLaunchMarker);
+            if (expectedExitCode != 0)
+            {
+                File.Exists(Path.Combine(_tempDir, "ユーザーマニュアル概要版.pdf")).Should().BeFalse("以前の版の PDF を残すと、古いマニュアルがインストーラーに入る");
+            }
+        }
+
+        [Fact]
+        public void PDF変換_LibreOfficeには専用のプロファイルで_日本語フォントへの置き換えを渡し_終わったら消す()
+        {
+            CopyPdfScriptToTemp();
+            Touch("ユーザーマニュアル概要版.docx", new DateTime(2026, 10, 1, 9, 0, 0));
+            // プロファイルの場所（-env:UserInstallation=file:///…）は cmd の引数では = で分かれ、PROFILE に入る
+            var soffice = WriteFakeSoffice(
+                "set PROFILE=%PROFILE:file:///=%\r\n" +
+                "echo %PROFILE%> \"%~dp0profile.txt\"\r\n" +
+                "copy \"%PROFILE:/=\\%\\user\\registrymodifications.xcu\" \"%~dp0used.xcu\" > nul\r\n" +
+                "echo pdf> \"%~1\\%~n2.pdf\"");
+
+            var result = RunPdfScript("-Target", "user-summary", "-SofficePath", soffice);
+
+            result.ExitCode.Should().Be(0, result.StdOut + result.StdErr);
+            var pairs = System.Xml.Linq.XDocument.Load(Path.Combine(_tempDir, "used.xcu")).Descendants("node")
+                .Select(n => string.Join("→", n.Elements("prop").Take(2).Select(p => p.Value))).ToList();
+            pairs.Should().Contain(new[] { "游明朝→Yu Gothic", "ＭＳ 明朝→MS Gothic", "Aptos→Segoe UI" },
+                "ひな形が指定するフォントは CI の Windows に無く、置き換えないと中国語・韓国語のフォントで代用される");
+            Directory.Exists(File.ReadAllText(Path.Combine(_tempDir, "profile.txt")).Trim()).Should().BeFalse("一時プロファイルを残さない");
+        }
+
+        [Fact]
+        public void PDF変換_消せない古いPDFが残っているとき_変換に成功したと数えない()
+        {
+            CopyPdfScriptToTemp();
+            Touch("ユーザーマニュアル概要版.docx", new DateTime(2026, 10, 1, 9, 0, 0));
+            Touch("ユーザーマニュアル概要版.pdf", new DateTime(2026, 9, 1, 9, 0, 0));
+            var soffice = WriteFakeSoffice("exit /b 0");
+
+            ScriptResult result;
+            using (File.Open(Path.Combine(_tempDir, "ユーザーマニュアル概要版.pdf"), FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                result = RunPdfScript("-Target", "user-summary", "-Force", "-SofficePath", soffice);
+            }
+
+            result.ExitCode.Should().Be(1, result.StdOut + result.StdErr);
+            result.StdOut.Should().Contain("変換: 0 件");
+        }
+
+        // ── docx の後処理と pandoc への受け渡し（Issue #2506）─────────────────────────────────
+
+        private const string WordNamespace = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+
+        /// <summary>
+        /// 定義の無い段落スタイル（pandoc の Compact 等）が残ると、LibreOffice は表のセルの中身を表の外へ出した PDF を作る。
+        /// </summary>
+        [Fact]
+        public void docx変換_使っている段落スタイルに定義が無ければ_標準スタイルを継ぐ定義を補う()
+        {
+            var output = RunDocxConversion(
+                "<w:p><w:pPr><w:pStyle w:val=\"Compact\"/></w:pPr></w:p><w:p><w:pPr><w:pStyle w:val=\"Compact\"/></w:pPr></w:p>" +
+                "<w:p><w:pPr><w:pStyle w:val=\"Heading1\"/></w:pPr></w:p>");
+
+            System.Xml.Linq.XNamespace w = WordNamespace;
+            using var archive = ZipFile.OpenRead(output);
+            using var stream = archive.GetEntry("word/styles.xml")!.Open();
+            var styles = System.Xml.Linq.XDocument.Load(stream).Root!.Elements(w + "style").ToList();
+            styles.Select(x => x.Attribute(w + "styleId")!.Value).Should().Equal(
+                new[] { "a", "Heading1", "Compact" }, "定義のあるものは変えず、無いものを 1 回だけ足す");
+            styles[2].Attribute(w + "type")!.Value.Should().Be("paragraph");
+            styles[2].Element(w + "basedOn")!.Attribute(w + "val")!.Value.Should().Be("a", "Word での見た目（標準スタイル）を変えない");
+        }
+
+        [Fact]
+        public void docx変換_表の行はページの境目で分けない指定になる()
+        {
+            var output = RunDocxConversion(
+                "<w:tbl><w:tblPr/><w:tr><w:trPr><w:tblHeader/></w:trPr><w:tc/></w:tr><w:tr><w:tc/></w:tr></w:tbl>");
+
+            System.Xml.Linq.XNamespace w = WordNamespace;
+            using var archive = ZipFile.OpenRead(output);
+            using var stream = archive.GetEntry("word/document.xml")!.Open();
+            System.Xml.Linq.XDocument.Load(stream).Descendants(w + "tr")
+                .Select(tr => string.Join(",", tr.Elements().First().Elements().Select(e => e.Name.LocalName)))
+                .Should().Equal("cantSplit,tblHeader", "cantSplit");
+        }
+
+        [Fact]
+        public void docx変換_版を差し込んだ本文の日本語を_化けさせずにpandocへ渡す()
+        {
+            RunDocxConversion("<w:p/>", "-Version 9.8.7");
+
+            File.ReadAllText(Path.Combine(_tempDir, "stdin.txt"), Encoding.UTF8).Should().Contain("**バージョン**: 9.8.7",
+                "Windows PowerShell 5.1 の既定では、パイプで渡した日本語が ? になる")
+                .And.Contain("本文の日本語");
+        }
+
+        /// <summary>
+        /// 管理者マニュアルを、pandoc の代役（標準入力を保存し、用意した docx を出力先へ写す）で変換する。
+        /// </summary>
+        private string RunDocxConversion(string body, string extraArguments = "")
+        {
+            foreach (var name in new[] { "convert-to-docx.ps1", "manual-targets.ps1" })
+            {
+                File.Copy(Path.Combine(ManualDir, name), Path.Combine(_tempDir, name));
+            }
+            File.WriteAllText(Path.Combine(_tempDir, "管理者マニュアル.md"), "**バージョン**: 1.0.0\n\n本文の日本語\n", new UTF8Encoding(false));
+            using (var archive = ZipFile.Open(Path.Combine(_tempDir, "sample.docx"), ZipArchiveMode.Create))
+            {
+                AddEntry(archive, "word/document.xml", "<w:document xmlns:w=\"" + WordNamespace + "\"><w:body>" + body + "</w:body></w:document>");
+                AddEntry(archive, "word/styles.xml", "<w:styles xmlns:w=\"" + WordNamespace + "\">" +
+                    "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"a\"/><w:style w:type=\"paragraph\" w:styleId=\"Heading1\"/></w:styles>");
+            }
+            var bin = Path.Combine(_tempDir, "bin");
+            Directory.CreateDirectory(bin);
+            File.WriteAllText(Path.Combine(bin, "pandoc.cmd"),
+                "@echo off\r\nif \"%~1\"==\"-\" powershell -NoProfile -Command \"$o = [IO.File]::Create('%~dp0..\\stdin.txt'); [Console]::OpenStandardInput().CopyTo($o); $o.Close()\"\r\n" +
+                "if \"%~2\"==\"-o\" copy /y \"%~dp0..\\sample.docx\" \"%~3\" > nul\r\nexit /b 0\r\n", new UTF8Encoding(false));
+
+            var result = PowerShellScriptRunner.RunCommand(
+                "$env:PATH = " + PowerShellScriptRunner.SingleQuote(bin) + " + ';' + $env:PATH\n" +
+                "& " + PowerShellScriptRunner.SingleQuote(Path.Combine(_tempDir, "convert-to-docx.ps1")) + " -Target admin -Force " + extraArguments + "\n" +
+                "exit $LASTEXITCODE");
+
+            result.ExitCode.Should().Be(0, result.StdOut + result.StdErr);
+            return Path.Combine(_tempDir, "管理者マニュアル.docx");
+        }
+
+        private static void AddEntry(ZipArchive archive, string name, string content)
+        {
+            using var writer = new StreamWriter(archive.CreateEntry(name).Open(), new UTF8Encoding(false));
+            writer.Write(content);
+        }
+
+        /// <summary>
+        /// soffice の代役。<c>-env:UserInstallation=URL --headless --norestore --convert-to pdf --outdir フォルダー docx</c> を受け、
+        /// プロファイルの URL を PROFILE、出力先を 1 番目・docx を 2 番目の引数にして <paramref name="body"/> を実行する。
+        /// </summary>
+        private string WriteFakeSoffice(string body)
+        {
+            var path = Path.Combine(_tempDir, "soffice.cmd");
+            File.WriteAllText(path, "@echo off\r\nset PROFILE=%~2\r\ncall :main %8 %9\r\nexit /b %ERRORLEVEL%\r\n:main\r\n" + body + "\r\n", new UTF8Encoding(false));
+            return path;
         }
 
         private void CopyPdfScriptToTemp()

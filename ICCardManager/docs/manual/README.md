@@ -129,6 +129,8 @@ PDF変換の入力は `.docx` ファイルです。先に `.\convert-to-docx.ps1
 
 変換元の `.docx` が見つからないマニュアルは**エラー**として数え、終了コード 1 で終わります（どのコマンドで `.docx` を作ればよいかを表示します）。変換が必要なマニュアルがあるときだけ Word を起動します。
 
+配布するインストーラーに入れる PDF は、GitHub Actions が LibreOffice で作ります（`-SofficePath <soffice.com のパス>` を付けると Word の代わりに LibreOffice を使います）。
+
 ### PDF変換手順
 
 ```powershell

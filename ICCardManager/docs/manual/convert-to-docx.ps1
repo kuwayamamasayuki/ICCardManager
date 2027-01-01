@@ -87,6 +87,73 @@ function Set-TableCellVerticalCenter {
     }
 }
 
+# 本文で使っているのに定義の無い段落スタイルを、標準スタイルをそのまま継ぐ形で補う（Issue #2506）。
+# pandoc は表のセルや箇条書きに Compact、段落の先頭に FirstParagraph 等を使うが、--reference-doc のファイルには定義が無い。
+# Word は標準スタイルで表示するので見た目は変わらない。LibreOffice は定義が無いと、セルの中身を表の外へ出し、
+# 箇条書きの記号を落とした PDF を作る。
+function Add-MissingParagraphStyles {
+    param([string]$DocxPath)
+
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+    $ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    $archive = [System.IO.Compression.ZipFile]::Open(
+        $DocxPath, [System.IO.Compression.ZipArchiveMode]::Update)
+    try {
+        $parts = @{}
+        foreach ($name in @("word/document.xml", "word/styles.xml")) {
+            $entry = $archive.GetEntry($name)
+            if (-not $entry) { throw "$DocxPath に $name がありません" }
+            $xml = New-Object System.Xml.XmlDocument
+            $xml.PreserveWhitespace = $true
+            $stream = $entry.Open()
+            $xml.Load($stream)
+            $stream.Dispose()
+            $parts[$name] = $xml
+        }
+
+        $styles = $parts["word/styles.xml"]
+        $nsm = New-Object System.Xml.XmlNamespaceManager($styles.NameTable)
+        $nsm.AddNamespace("w", $ns)
+        $defined = @($styles.SelectNodes("/w:styles/w:style/@w:styleId", $nsm) | ForEach-Object { $_.Value })
+        $default = $styles.SelectSingleNode("/w:styles/w:style[@w:type='paragraph' and @w:default='1']/@w:styleId", $nsm)
+        $documentNsm = New-Object System.Xml.XmlNamespaceManager($parts["word/document.xml"].NameTable)
+        $documentNsm.AddNamespace("w", $ns)
+        $missing = @($parts["word/document.xml"].SelectNodes("//w:pStyle/@w:val", $documentNsm) |
+            ForEach-Object { $_.Value } | Where-Object { $defined -cnotcontains $_ } | Sort-Object -Unique)
+
+        foreach ($styleId in $missing) {
+            $style = $styles.CreateElement("w", "style", $ns)
+            [void]$style.SetAttribute("type", $ns, "paragraph")
+            [void]$style.SetAttribute("customStyle", $ns, "1")
+            [void]$style.SetAttribute("styleId", $ns, $styleId)
+            $name = $styles.CreateElement("w", "name", $ns)
+            [void]$name.SetAttribute("val", $ns, $styleId)
+            [void]$style.AppendChild($name)
+            if ($default) {
+                $basedOn = $styles.CreateElement("w", "basedOn", $ns)
+                [void]$basedOn.SetAttribute("val", $ns, $default.Value)
+                [void]$style.AppendChild($basedOn)
+            }
+            [void]$styles.DocumentElement.AppendChild($style)
+        }
+
+        if ($missing.Count -gt 0) {
+            $archive.GetEntry("word/styles.xml").Delete()
+            $newStream = $archive.CreateEntry(
+                "word/styles.xml", [System.IO.Compression.CompressionLevel]::Optimal).Open()
+            $styles.Save($newStream)
+            $newStream.Dispose()
+        }
+
+        return $missing.Count
+    }
+    finally {
+        $archive.Dispose()
+    }
+}
+
 function Add-TableBordersToDocx {
     param([string]$DocxPath)
 
@@ -138,6 +205,16 @@ function Add-TableBordersToDocx {
                 $tblPr.AppendChild($tblBorders) | Out-Null
             }
             $tableCount++
+
+            # 行をページの境目で分けない（分けると、行の余白だけが次のページに空の行として残ることがある。Issue #2506）
+            foreach ($tr in $tblPr.ParentNode.SelectNodes("w:tr", $nsm)) {
+                $trPr = $tr.SelectSingleNode("w:trPr", $nsm)
+                if (-not $trPr) {
+                    $trPr = $xml.CreateElement("w", "trPr", $ns)
+                    [void]$tr.PrependChild($trPr)
+                }
+                [void]$trPr.PrependChild($xml.CreateElement("w", "cantSplit", $ns))
+            }
         }
 
         if ($tableCount -gt 0) {
@@ -325,12 +402,27 @@ foreach ($Manual in $Manuals) {
             $Content = $Content -replace '(?m)^\*\*バージョン\*\*: [\d.]+', "**バージョン**: $Version"
             $PandocArgs[0] = "-"
             Write-Host "    バージョン注入: $Version" -ForegroundColor Gray
-            $Content | & $PandocExe $PandocArgs
+            # パイプの文字の符号化。Windows PowerShell 5.1 の既定は ASCII で日本語が ? になる。5.1 はグローバルの値だけを読むので、
+            # このスクリプトの変数に代入しても、& で呼ばれたとき（build-installer.ps1）は効かない（Issue #2506）
+            $PreviousEncoding = $global:OutputEncoding
+            try {
+                $global:OutputEncoding = New-Object System.Text.UTF8Encoding $false
+                $Content | & $PandocExe $PandocArgs
+            }
+            finally {
+                $global:OutputEncoding = $PreviousEncoding
+            }
         } else {
             & $PandocExe $PandocArgs
         }
         if ($LASTEXITCODE -ne 0) {
             throw "pandocがエラーコード $LASTEXITCODE を返しました"
+        }
+
+        # Issue #2506: 定義の無い段落スタイルを補う（後処理）。欠けると PDF の表が崩れるので、失敗は変換の失敗として扱う
+        $styleCount = Add-MissingParagraphStyles -DocxPath $OutputPath
+        if ($styleCount -gt 0) {
+            Write-Host "    段落スタイル: ${styleCount}個の定義を補完" -ForegroundColor Gray
         }
 
         # Issue #600: テーブルに罫線を追加（後処理）

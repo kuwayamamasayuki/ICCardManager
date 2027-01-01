@@ -1,15 +1,16 @@
-﻿# マニュアル PDF変換スクリプト（Word経由）
+﻿# マニュアル PDF変換スクリプト（Word または LibreOffice 経由）
 # 使用方法:
 #   .\convert-to-pdf.ps1                      # 全マニュアルを変換（更新があるもののみ）
 #   .\convert-to-pdf.ps1 -Force               # 全マニュアルを強制変換
 #   .\convert-to-pdf.ps1 -Target user         # ユーザーマニュアルのみ変換
 #   .\convert-to-pdf.ps1 -Target user-summary # ユーザーマニュアル概要版のみ変換
 #   .\convert-to-pdf.ps1 -Target it           # IT担当者ガイドのみ変換
+#   .\convert-to-pdf.ps1 -SofficePath <soffice.com のパス>  # Word の代わりに LibreOffice で変換（CI 用。Issue #2506）
 # 前提条件:
-#   1. Microsoft Word がインストールされていること（Microsoft 365 等）
+#   1. Microsoft Word がインストールされていること（Microsoft 365 等）。-SofficePath を渡すときは不要
 #   2. .docx ファイルが生成済みであること（.\convert-to-docx.ps1 を先に実行）
 # 処理フロー:
-#   .md → .docx（convert-to-docx.ps1）→ .pdf（本スクリプト / Word COM）
+#   .md → .docx（convert-to-docx.ps1）→ .pdf（本スクリプト / Word COM または LibreOffice）
 # 終了コード:
 #   0 = すべて変換またはスキップ（.pdf が最新）
 #   1 = 変換元の .docx が無い・Word が無い・変換に失敗した、のいずれかがあった
@@ -20,7 +21,8 @@
 param(
     [ValidateSet("all", "intro", "user", "user-summary", "admin", "quickstart", "it", "dev")]
     [string]$Target = "all",
-    [switch]$Force
+    [switch]$Force,
+    [string]$SofficePath = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -38,9 +40,49 @@ if ($Target -ne "all") {
 }
 
 Write-Host "======================================" -ForegroundColor Cyan
-Write-Host " マニュアル PDF変換（Word経由）" -ForegroundColor Cyan
+Write-Host " マニュアル PDF変換" -ForegroundColor Cyan
 Write-Host "======================================" -ForegroundColor Cyan
 Write-Host ""
+
+# LibreOffice で使うフォントの置き換え（Issue #2506）。CI の Windows には Word のひな形が指定するフォントが無く、
+# そのままだと LibreOffice が中国語・韓国語のフォントで代用し、「ー」などの字形が変わる
+$FontSubstitutes = [ordered]@{
+    "游明朝" = "Yu Gothic"; "Yu Mincho" = "Yu Gothic"
+    "游ゴシック Light" = "Yu Gothic"; "Yu Gothic Light" = "Yu Gothic"
+    "ＭＳ 明朝" = "MS Gothic"; "MS Mincho" = "MS Gothic"  # 行送りが同じもの。広がると概要版が 2 ページに収まらない
+    "Aptos" = "Segoe UI"; "Aptos Display" = "Segoe UI"
+}
+
+# フォントの置き換えを書いた LibreOffice のユーザープロファイルを作る。専用のプロファイルなので、
+# 開いている LibreOffice があっても変換でき、利用者の設定も変わらない
+function New-SofficeProfile {
+    param([Parameter(Mandatory = $true)][string]$Directory)
+
+    Add-Type -AssemblyName System.Drawing
+    foreach ($font in @($FontSubstitutes.Values | Select-Object -Unique)) {
+        try { (New-Object System.Drawing.FontFamily $font).Dispose() }
+        catch { throw "フォント「$font」がインストールされていないため、正しい字形の PDF を作れません" }
+    }
+
+    $lines = @(
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
+        '<item oor:path="/org.openoffice.Office.Common/Font/Substitution"><prop oor:name="Replacement" oor:op="fuse"><value>true</value></prop></item>'
+    )
+    $index = 0
+    foreach ($font in $FontSubstitutes.Keys) {
+        $lines += '<item oor:path="/org.openoffice.Office.Common/Font/Substitution/FontPairs"><node oor:name="_{0}" oor:op="replace">' -f $index++
+        $lines += '<prop oor:name="ReplaceFont" oor:op="fuse"><value>{0}</value></prop>' -f $font
+        $lines += '<prop oor:name="SubstituteFont" oor:op="fuse"><value>{0}</value></prop>' -f $FontSubstitutes[$font]
+        $lines += '<prop oor:name="Always" oor:op="fuse"><value>true</value></prop>'
+        $lines += '<prop oor:name="OnScreenOnly" oor:op="fuse"><value>false</value></prop></node></item>'
+    }
+    $lines += '</oor:items>'
+
+    $userDir = Join-Path $Directory "user"
+    New-Item -ItemType Directory -Path $userDir -Force | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $userDir "registrymodifications.xcu"), ($lines -join "`n"), (New-Object System.Text.UTF8Encoding $false))
+}
 
 # 変換結果の追跡
 $ConvertedCount = 0
@@ -86,7 +128,33 @@ foreach ($Manual in $Manuals) {
 }
 
 # 2. 変換（対象があるときだけ Word を起動する）
-if ($Pending.Count -gt 0) {
+if ($Pending.Count -gt 0 -and -not [string]::IsNullOrEmpty($SofficePath)) {
+    # LibreOffice（Word の無い CI 用。Issue #2506）。soffice は失敗しても終了コード 0 を返すことがあるので、
+    # 出力ファイルが新しく作られたことを成功の根拠にする
+    $ProfileDir = Join-Path ([System.IO.Path]::GetTempPath()) ("iccm-soffice-" + [guid]::NewGuid().ToString("N"))
+    try {
+        New-SofficeProfile -Directory $ProfileDir
+        $ProfileArg = "-env:UserInstallation=" + ([uri]$ProfileDir).AbsoluteUri
+        foreach ($Manual in $Pending) {
+            $OutputPath = Join-Path $ScriptDir $Manual.Pdf
+            Write-Host "[$($Manual.Name)] 変換中（LibreOffice）..." -ForegroundColor Yellow
+            try {
+                # 消せない古い PDF を「新しく作られた」と数えないよう、削除の失敗はエラーにする
+                if (Test-Path -LiteralPath $OutputPath) { Remove-Item -LiteralPath $OutputPath }
+                & $SofficePath $ProfileArg --headless --norestore --convert-to pdf --outdir $ScriptDir (Join-Path $ScriptDir $Manual.Docx) | Out-Host
+                if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $OutputPath)) { throw "終了コード $LASTEXITCODE" }
+                $ConvertedCount++
+            }
+            catch {
+                Write-Host "  エラー: 変換に失敗しました（$($_.Exception.Message)）" -ForegroundColor Red
+                $ErrorCount++
+            }
+        }
+    }
+    finally {
+        Remove-Item -LiteralPath $ProfileDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+} elseif ($Pending.Count -gt 0) {
     Write-Host ""
     Write-Host "[準備] Microsoft Wordの確認..." -ForegroundColor Yellow
     $Word = $null
