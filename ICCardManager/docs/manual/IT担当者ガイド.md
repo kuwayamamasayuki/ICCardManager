@@ -1067,7 +1067,7 @@ v2.16.0 より後の版には、「このファイルは、このリポジトリ
 gh attestation verify .\ICCardManager_Setup_X.Y.Z.exe --repo kuwayamamasayuki/ICCardManager --signer-workflow kuwayamamasayuki/ICCardManager/.github/workflows/release.yml --source-ref refs/tags/vX.Y.Z
 ```
 
-- 「Verification succeeded!」と表示されれば、確認は完了です。ZIP と `SHA256SUMS.txt` も、ファイル名を変えて同じように確かめられます
+- `Verification succeeded!` と表示されれば、確認は完了です。ZIP と `SHA256SUMS.txt` も、ファイル名を変えて同じように確かめられます
 - 失敗した場合は使わず、配布元に確認してください（v2.16.0 以前の版には証明が無いため、必ず失敗します）
 - 受け取る側（インターネットに接続しない業務 PC）では実行できません。ダウンロードした担当者が確かめ、受け取る側は上記のハッシュの照合を行います
 
