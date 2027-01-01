@@ -386,6 +386,8 @@ Invoke-Gh release upload $TagName (ConvertTo-WslPath $InstallerOutput) (ConvertT
 if ($LASTEXITCODE -ne 0) {
     Write-Fail "インストーラーと ${Sha256SumsFileName} のアップロードに失敗しました"
     Write-Host "  gh auth status で認証を確認し、-SkipTag -SkipBuild を付けて再実行してください" -ForegroundColor Yellow
+    # gh の --clobber は既存の添付を消してから送るので、途中で失敗すると下書きから消えていることがある
+    Write-Host "  その前に gh release view ${TagName} で添付を確かめ、${Sha256SumsFileName} が無ければ GitHub Actions の release.yml を再実行してください" -ForegroundColor Yellow
     exit 1
 }
 Write-Success "インストーラーと ${Sha256SumsFileName} のアップロード完了"

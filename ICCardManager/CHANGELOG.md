@@ -10,7 +10,7 @@
   - 推移的依存に脆弱性が見つかったときの直し方を開発者ガイド §5.7 に追記。07_テスト設計書に UT-153 を追加。単体テスト +20（`Tools/CheckVulnerablePackagesScriptTests` 18 件を新設、`CiWorkflowConventionTests` 35→37）で 10,866→10,886、合計 11,147→11,167
 - Issue #2505 公開した GitHub Release の添付ファイルとタグを、後から差し替えられないようにした（immutable releases と、`v*` タグの更新・削除の禁止）。次の版から効く
   - `release.yml` は Release を下書きで作り、`tools/publish-release.ps1` が、GitHub に載っている添付ファイルのハッシュを `SHA256SUMS.txt` と照合してから最後に公開する。公開済みの版には何もせず、版を上げて出し直すよう案内する
-  - リリース手順（DISTRIBUTION.md・release スキル・開発者ガイド §8.2）と、IT担当者ガイド §8.6「照合で検知できる範囲」を更新。07_テスト設計書に UT-158 を追加。単体テスト 10,940→10,952、合計 11,221→11,233（`Tools/PublishReleaseScriptTests` 12 件）
+  - リリース手順（DISTRIBUTION.md・release スキル・開発者ガイド §8.2）と、IT担当者ガイド §8.6「照合で検知できる範囲」を更新。07_テスト設計書に UT-158 を追加。単体テスト 10,940→10,952、合計 11,221→11,233（`Tools/PublishReleaseScriptTests` 13 件）
 - Issue #2504 `release.yml` を、ビルド・テスト・発行を行う読み取りだけのジョブと、GitHub Release を作るだけの書き込みのジョブに分けた。NuGet パッケージのビルド用スクリプトやテストのコードが、リポジトリに書き込めるトークンと同じジョブで動かないようにするため
   - 全ワークフローの `actions/checkout` に `persist-credentials: false` を付けた。アクションの commit SHA での固定を、リポジトリ設定でも必須にした
   - 開発者ガイド §5.9 に規約を追加。07_テスト設計書に UT-157 を追加。単体テスト +16（`CiWorkflowConventionTests` 38→54）で 10,924→10,940、合計 11,205→11,221

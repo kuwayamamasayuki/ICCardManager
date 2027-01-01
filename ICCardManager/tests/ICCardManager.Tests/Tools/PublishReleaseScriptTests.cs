@@ -70,6 +70,16 @@ namespace ICCardManager.Tests.Tools
         }
 
         [Fact]
+        public void まだReleaseが無ければタグを打ってから進み最後に公開する()
+        {
+            var result = Run("$global:ReleaseMissingAtFirst = $true", arguments: "-SkipBuild");
+
+            result.ExitCode.Should().Be(0, result.StdOut + result.StdErr);
+            Calls().Should().Contain(c => c.EndsWith($"push origin v{Version}"));
+            Mutations().Last().Should().Be($"release edit v{Version} --draft=false");
+        }
+
+        [Fact]
         public void 変更できない状態にならなければ公開の後に警告する()
         {
             var result = Run("$global:Immutable = $false");
@@ -160,7 +170,7 @@ $Tag = 'v9.8.7'
 Write-Sha256SumsFile -Path (Join-Path $Assets 'SHA256SUMS.txt') -Lines @(Get-Sha256SumLine -Path (Join-Path $Assets ""ICCardManager-$Tag.zip""))
 $global:Draft = $true; $global:Immutable = $true; $global:CorruptDigestOf = ''; $global:HiddenAsset = ''
 $global:ApiFails = $false; $global:DropBody = $false; $global:PublishIgnored = $false; $global:PublishedWhileWaiting = $false
-$global:Body = ''
+$global:Body = ''; $global:ReleaseMissingAtFirst = $false
 
 function Write-Call([string]$Text) { [System.IO.File]::AppendAllText($Log, ""$Text`n"", (New-Object System.Text.UTF8Encoding($false))) }
 
@@ -176,7 +186,10 @@ function gh {
     Write-Call ""gh $line""
     $global:LASTEXITCODE = 0
     $json = { param($Value) ConvertTo-Json $Value -Depth 5 -Compress }
-    if ($line -eq ""release view $Tag --json isDraft"") { return (& $json @{ isDraft = $global:Draft }) }
+    if ($line -eq ""release view $Tag --json isDraft"") {
+        if ($global:ReleaseMissingAtFirst) { $global:LASTEXITCODE = 1; return }
+        return (& $json @{ isDraft = $global:Draft })
+    }
     if ($line -eq ""release view $Tag --json assets,isDraft"") {
         return (& $json @{ isDraft = ($global:Draft -and -not $global:PublishedWhileWaiting); assets = @(@{ name = 'SHA256SUMS.txt'; state = 'uploaded' }) })
     }
