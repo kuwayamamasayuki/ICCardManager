@@ -493,24 +493,29 @@ jobs:
     }
 
     /// <summary>
-    /// GitHub Release を作るステップは、タグの実行でだけ走ること（Issue #2116）。
+    /// GitHub Release を作るジョブは、タグの実行でだけ走ること（Issue #2116）。
     /// release.yml はタグを打つ前に試せるよう <c>workflow_dispatch</c> を持つため、条件が無いと
-    /// 手動実行が「ブランチ名のリリース」を公開してしまう。対象はステップの内容（使う Action）から導出する。
+    /// 手動実行が「ブランチ名のリリース」を公開してしまう。対象はジョブの内容（使う Action）から導出する。
     /// </summary>
+    /// <remarks>
+    /// 条件はステップではなくジョブに付ける（Issue #2504）。書き込めるトークンを持つジョブ自体を試走で起動しないため。
+    /// </remarks>
     [Fact]
     public void GitHub_Releaseを作るステップはタグの実行に限られていること()
     {
-        var releaseSteps = AllWorkflows()
-            .SelectMany(w => ExtractStepsContaining(w.Content, "action-gh-release").Select(s => (w.Name, Step: s)))
+        var releaseJobs = AllWorkflows()
+            .SelectMany(w => WorkflowJobs(LoadWorkflow(w.Content)).Select(j => (w.Name, Job: j.Name, Node: (YamlMappingNode)j.Node)))
+            .Where(j => JobUses(j.Node).Any(u => u.Contains("action-gh-release")))
             .ToList();
 
-        releaseSteps.Select(s => s.Name).Should().Contain("release.yml", "導出が空振りすると無検査で緑になる");
+        releaseJobs.Select(j => $"{j.Name}:{j.Job}").Should().Equal("release.yml:create-release");
 
-        foreach (var (file, step) in releaseSteps)
+        foreach (var (file, job, node) in releaseJobs)
         {
-            IsGatedToTagRef(step).Should().BeTrue(
-                $"{file}: Release を作るステップに startsWith(github.ref, 'refs/tags/') の条件が無いと、" +
-                "workflow_dispatch の試走で公開のリリースが作られる:\n" + step);
+            var condition = (Child(node, "if") as YamlScalarNode)?.Value ?? string.Empty;
+            IsGatedToTagRef("if: " + condition).Should().BeTrue(
+                $"{file} の {job}: Release を作るジョブに startsWith(github.ref, 'refs/tags/') の条件が無いと、" +
+                "workflow_dispatch の試走で公開のリリースが作られる: " + condition);
         }
     }
 
@@ -744,7 +749,7 @@ jobs:
     /// <summary>
     /// すべてのワークフローのアクションを commit SHA で固定する（Issue #2117）。タグ（<c>@v7</c>）は作者が
     /// 別のコミットへ付け替えられるため、付け替えられた中身がそのまま実行される。release.yml は
-    /// <c>contents: write</c> の権限で配布物を作るので、その経路を塞ぐ。
+    /// 配布物を作り、<c>contents: write</c> の権限で Release に載せるので、その経路を塞ぐ。
     /// </summary>
     [Fact]
     public void すべてのアクションはcommit_SHAで固定されていること()
@@ -1184,7 +1189,7 @@ jobs:
     /// </summary>
     private static readonly (string Workflow, string Job, string Scope, string Reason)[] AllowedWritePermissions =
     {
-        ("release.yml", "build-release", "contents", "GitHub Release の作成と ZIP・SHA256SUMS.txt の添付（softprops/action-gh-release）"),
+        ("release.yml", "create-release", "contents", "GitHub Release の作成と ZIP・SHA256SUMS.txt の添付（softprops/action-gh-release）"),
     };
 
     /// <summary>
@@ -1274,8 +1279,8 @@ jobs:
                     "quoted pull-requests: ?", "publish-docs *: write-all", "six contents: write", "oneline *: write-all",
                 },
                 "許可リストに無い write・write-all・読めない宣言を違反とし、read はそのまま通す（fail-closed）");
-        IsAllowedJobPermission(("release.yml", "build-release", "contents", "write")).Should().BeTrue("許可リストに載せた書き込みは通す");
-        IsAllowedJobPermission(("release.yml", "build-release", "checks", "write")).Should().BeFalse("許可はスコープ単位");
+        IsAllowedJobPermission(("release.yml", "create-release", "contents", "write")).Should().BeTrue("許可リストに載せた書き込みは通す");
+        IsAllowedJobPermission(("release.yml", "create-release", "checks", "write")).Should().BeFalse("許可はスコープ単位");
 
         ReadPermissions(LoadWorkflow("name: X\njobs:\n  a:\n    permissions:\n      contents: read\n")).Should().BeNull(
             "最上位に宣言が無いワークフローを、ジョブの宣言で「ある」とみなさない");
@@ -1471,6 +1476,107 @@ jobs:
                 $"{allowed.Workflow} のジョブ {allowed.Job} は {allowed.Scope}: write を必要とする（{allowed.Reason}）。" +
                 "最上位の read のままだと、その操作がトークンの権限不足で失敗する。不要になったなら AllowedWritePermissions から外すこと");
         }
+    }
+
+    /// <summary>
+    /// 書き込み権限を持つジョブで使ってよいアクション（Issue #2504）。リポジトリのコードを取得・実行しないものに限る。
+    /// </summary>
+    private static readonly HashSet<string> ActionsAllowedInWriteJobs = new(StringComparer.Ordinal)
+    {
+        "actions/download-artifact",
+        "softprops/action-gh-release",
+    };
+
+    /// <summary>
+    /// 書き込み権限を持つジョブの違反。トークンはジョブの全ステップから使えるため、リポジトリのコードや NuGet パッケージの
+    /// ビルド用スクリプト（.targets）が動くと、依存が 1 つ侵害されただけで Release の差し替えまで届く（Issue #2504）。
+    /// 禁止するコマンド（dotnet 等）を並べるのではなく、<c>run:</c> を一切認めず、使ってよいアクションを並べる（#1786）。
+    /// </summary>
+    private static List<string> WriteJobViolations(YamlMappingNode root)
+    {
+        var result = new List<string>();
+        foreach (var (name, node) in WorkflowJobs(root))
+        {
+            var job = node as YamlMappingNode ?? throw new InvalidDataException($"ジョブ {name} が対応表（mapping）でないため、検査が読めない");
+            // ジョブの宣言は最上位を丸ごと置き換える。ジョブに無ければ最上位の権限で動く
+            var permissions = ReadPermissions(job) ?? ReadPermissions(root);
+            if (permissions != null && permissions.Values.All(v => v is "read" or "none"))
+            {
+                continue;
+            }
+
+            if (JobSteps(name, job).Any(step => Child(step, "run") != null))
+            {
+                result.Add($"{name}: run がある");
+            }
+
+            result.AddRange(JobUses(job).Select(ActionName).Where(a => !ActionsAllowedInWriteJobs.Contains(a)).Select(a => $"{name}: {a}"));
+
+            // container / services はイメージの中身をトークンと同じジョブで動かす
+            result.AddRange(new[] { "container", "services" }.Where(k => Child(job, k) != null).Select(k => $"{name}: {k}"));
+        }
+
+        return result;
+    }
+
+    [Theory]
+    [InlineData("contents: write", "- run: dotnet test", "j: run がある")]
+    [InlineData("contents: write", "- uses: actions/checkout@x", "j: actions/checkout")]
+    [InlineData("contents: write", "- uses: ./.github/actions/local", "j: ./.github/actions/local")]
+    [InlineData("contents: read\n      id-token: write", "- run: echo", "j: run がある")]
+    [InlineData("contents: write", "- uses: softprops/action-gh-release@x\n    container: image", "j: container")]
+    [InlineData("contents: write", "- uses: softprops/action-gh-release@x", null)]
+    [InlineData("contents: read", "- run: dotnet test", null)]
+    public void 検出ロジックが書き込み権限を持つジョブのコードの実行を検出できること(string permissions, string step, string? expected)
+    {
+        var root = LoadWorkflow($"permissions:\n  contents: read\njobs:\n  j:\n    permissions:\n      {permissions}\n    steps:\n    {step}\n");
+
+        WriteJobViolations(root).Should().Equal(expected == null ? Array.Empty<string>() : new[] { expected });
+    }
+
+    [Fact]
+    public void 検出ロジックが最上位の書き込み権限と宣言の無いジョブも書き込み可能とみなすこと()
+    {
+        WriteJobViolations(LoadWorkflow("permissions: write-all\njobs:\n  j:\n    steps:\n    - run: x\n")).Should().Equal("j: run がある");
+        WriteJobViolations(LoadWorkflow("jobs:\n  j:\n    steps:\n    - run: x\n")).Should().Equal("j: run がある");
+    }
+
+    [Fact]
+    public void 書き込み権限を持つジョブはリポジトリのコードを動かさないこと()
+        => AllWorkflows().SelectMany(w => WriteJobViolations(LoadWorkflow(w.Content)).Select(v => $"{w.Name}: {v}"))
+            .Should().BeEmpty("ビルド・テスト・発行は読み取りだけのジョブで行い、成果物だけを受け渡す（Issue #2504）");
+
+    /// <summary><c>persist-credentials: false</c> の無い checkout（ステップの <c>uses</c> の値）。</summary>
+    private static List<string> CheckoutsKeepingCredentials(YamlMappingNode root)
+        => WorkflowSteps(root)
+            .Select(step => (Uses: (Child(step, "uses") as YamlScalarNode)?.Value ?? string.Empty, With: Child(step, "with") as YamlMappingNode))
+            .Where(s => string.Equals(ActionName(s.Uses), "actions/checkout", StringComparison.OrdinalIgnoreCase))
+            .Where(s => s.With == null || (Child(s.With, "persist-credentials") as YamlScalarNode)?.Value != "false")
+            .Select(s => s.Uses)
+            .ToList();
+
+    [Theory]
+    [InlineData("- uses: actions/checkout@x", 1)]
+    [InlineData("- uses: actions/checkout@x\n      with:\n        fetch-depth: 2", 1)]
+    [InlineData("- uses: actions/checkout@x\n      with:\n        persist-credentials: true", 1)]
+    [InlineData("- uses: Actions/Checkout@x", 1)]
+    [InlineData("- uses: actions/checkout@x\n      with:\n        persist-credentials: false", 0)]
+    [InlineData("- uses: actions/cache@x", 0)]
+    public void 検出ロジックが認証情報を残すcheckoutを検出できること(string step, int expected)
+        => CheckoutsKeepingCredentials(LoadWorkflow($"jobs:\n  j:\n    steps:\n    {step}\n")).Should().HaveCount(expected);
+
+    /// <summary>
+    /// checkout は既定でトークンを後続のステップから読める形で残す。checkout の後に git の push・fetch をする
+    /// ワークフローは無いので、残さない（Issue #2504）。
+    /// </summary>
+    [Fact]
+    public void すべてのcheckoutは認証情報を残さないこと()
+    {
+        var workflows = AllWorkflows().Select(w => (w.Name, Root: LoadWorkflow(w.Content))).ToList();
+        workflows.SelectMany(w => UsesReferences(w.Root)).Should().Contain(u => u.StartsWith("actions/checkout@"), "導出が空振りすると無検査で緑になる");
+
+        workflows.SelectMany(w => CheckoutsKeepingCredentials(w.Root).Select(u => $"{w.Name}: {u}"))
+            .Should().BeEmpty("checkout には with: persist-credentials: false を付ける");
     }
 
     /// <summary>
@@ -1707,32 +1813,35 @@ jobs:
 
     /// <summary>すべてのジョブのステップ（対応表）。<c>steps:</c> が列でない・ステップが対応表でないときは例外。</summary>
     private static IEnumerable<YamlMappingNode> WorkflowSteps(YamlMappingNode root)
+        => WorkflowJobs(root).SelectMany(j => JobSteps(
+            j.Name,
+            j.Node as YamlMappingNode ?? throw new InvalidDataException($"ジョブ {j.Name} が対応表（mapping）でないため、検査が読めない")));
+
+    private static IEnumerable<YamlMappingNode> JobSteps(string name, YamlMappingNode job)
     {
-        foreach (var (name, node) in WorkflowJobs(root))
+        var steps = Child(job, "steps");
+        if (steps == null)
         {
-            if (node is not YamlMappingNode job)
-            {
-                throw new InvalidDataException($"ジョブ {name} が対応表（mapping）でないため、検査が読めない");
-            }
+            yield break;
+        }
 
-            var steps = Child(job, "steps");
-            if (steps == null)
-            {
-                continue;
-            }
+        if (steps is not YamlSequenceNode sequence)
+        {
+            throw new InvalidDataException($"ジョブ {name} の steps: が列（sequence）でないため、検査が読めない");
+        }
 
-            if (steps is not YamlSequenceNode sequence)
-            {
-                throw new InvalidDataException($"ジョブ {name} の steps: が列（sequence）でないため、検査が読めない");
-            }
-
-            foreach (var step in sequence.Children)
-            {
-                yield return step as YamlMappingNode
-                             ?? throw new InvalidDataException($"ジョブ {name} のステップが対応表（mapping）でないため、検査が読めない");
-            }
+        foreach (var step in sequence.Children)
+        {
+            yield return step as YamlMappingNode
+                         ?? throw new InvalidDataException($"ジョブ {name} のステップが対応表（mapping）でないため、検査が読めない");
         }
     }
+
+    /// <summary>1 つのジョブ（再利用可能なワークフローの呼び出しを含む）とそのステップの <c>uses:</c> の値。</summary>
+    private static IEnumerable<string> JobUses(YamlMappingNode job)
+        => new[] { Child(job, "uses") }.Concat(JobSteps("?", job).Select(step => Child(step, "uses")))
+            .OfType<YamlScalarNode>()
+            .Select(u => u.Value ?? string.Empty);
 
     /// <summary>
     /// すべてのステップの <c>run:</c> の値（パーサーが解決したスカラー。ブロック・折り返し・次行の値・エイリアスを含む）。

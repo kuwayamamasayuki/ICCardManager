@@ -6,7 +6,7 @@ on:
       - 'v*'
   # タグを打つ前にワークフロー自体を試走するための手動実行（Issue #2116）。
   # 復元・ビルド・テスト・発行・ZIP 作成までを行い、GitHub Release の作成はタグの push に限る
-  # （「Create Release」の if:）。条件を外すと、手動実行がブランチ名のリリースを公開する。手動実行ではタグを ref に
+  # （create-release ジョブの if:）。条件を外すと、手動実行がブランチ名のリリースを公開する。手動実行ではタグを ref に
   # 選べるため、ref だけで判定すると既存タグでの試走が公開済みの Release の ZIP を差し替える（event_name も見る）。
   # 試走は main で行う（ZIP 名に github.ref_name を使うため、/ を含むブランチ名では ZIP 作成が失敗する）。
   workflow_dispatch:
@@ -25,12 +25,16 @@ jobs:
   # ハングへの備えは ci.yml と同じ二段（Issue #2099 / #2116）。--blame-hang-timeout は止まったテストの名前を
   # 記録して実行を打ち切り、timeout-minutes はそれ以外（復元・ビルド・発行の停止）を止める。
   # どちらも無いと、デッドロックはジョブの既定上限（6 時間）までの停止になり、リリースが出ない理由も分からない。
+  #
+  # ビルドと Release の作成はジョブを分ける（Issue #2504）。ビルド・テストでは NuGet パッケージのビルド用スクリプト
+  # （.targets）やテストのコードが動くため、このジョブは読み取りだけのトークンで動かし、書き込めるトークンを持つ
+  # create-release とは成果物（アーティファクト）だけを受け渡す。トークンはジョブ単位なので、ステップを分けても守れない。
   build-release:
     runs-on: windows-latest
     timeout-minutes: 45
-    # GitHub Release の作成と ZIP・SHA256SUMS.txt の添付（Create Release）に contents: write が要る。最上位の read をこのジョブだけ広げる（Issue #2271）。
-    permissions:
-      contents: write
+    outputs:
+      version: ${{ steps.version.outputs.VERSION }}
+      zip-sha256: ${{ steps.checksums.outputs.ZIP_SHA256 }}
 
     # タグ名は run: の中へ ${{ }} で直接書かず、環境変数で渡す（Issue #2271）。式はシェルが読む前にスクリプトの
     # 文字列へ埋め込まれるため、ref 名に使える $ ( ) ; ' " ` を含むタグ名が pwsh の式として実行され得る。
@@ -45,6 +49,8 @@ jobs:
     steps:
     - name: Checkout
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
 
     - name: Setup .NET
       uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
@@ -93,13 +99,41 @@ jobs:
         echo "VERSION=$version" >> $env:GITHUB_OUTPUT
       shell: pwsh
 
+    # 試走（workflow_dispatch）でもここまで行い、受け渡しの手前までを確かめる
+    - name: Upload release files
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: release-files
+        path: |
+          ICCardManager/ICCardManager-${{ github.ref_name }}.zip
+          ICCardManager/SHA256SUMS.txt
+        if-no-files-found: error
+        retention-days: 7
+
+  # GitHub Release の作成だけを行う（Issue #2504）。リポジトリに書き込めるトークンを持つので、リポジトリのコードも
+  # dotnet も動かさない: checkout と run: を持たず、CiWorkflowConventionTests が許すアクションだけを使う。
+  create-release:
+    needs: build-release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # GitHub Release の作成と ZIP・SHA256SUMS.txt の添付に contents: write が要る。最上位の read をこのジョブだけ広げる（Issue #2271）。
+    permissions:
+      contents: write
+
+    steps:
+    - name: Download release files
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: release-files
+        path: release-files
+
     - name: Create Release
-      if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
       uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
       with:
-        name: ICCardManager ${{ steps.version.outputs.VERSION }}
+        name: ICCardManager ${{ needs.build-release.outputs.version }}
         body: |
-          ## 交通系ICカード管理システム：ピッすい ${{ steps.version.outputs.VERSION }}
+          ## 交通系ICカード管理システム：ピッすい ${{ needs.build-release.outputs.version }}
 
           ### ダウンロード
           - `ICCardManager-${{ github.ref_name }}.zip` をダウンロードして展開してください
@@ -113,14 +147,16 @@ jobs:
           ダウンロードしたファイルの `Get-FileHash -Algorithm SHA256 <ファイル>` の値を、次の値（`SHA256SUMS.txt` にも記載）と照合してください（大文字・小文字は問いません）。
 
           ```text
-          ${{ steps.checksums.outputs.ZIP_SHA256 }}  ICCardManager-${{ github.ref_name }}.zip
+          ${{ needs.build-release.outputs.zip-sha256 }}  ICCardManager-${{ github.ref_name }}.zip
           ```
 
           ### 変更内容
           変更内容はコミットログを参照してください。
         files: |
-          ICCardManager/ICCardManager-${{ github.ref_name }}.zip
-          ICCardManager/SHA256SUMS.txt
+          release-files/ICCardManager-${{ github.ref_name }}.zip
+          release-files/SHA256SUMS.txt
+        # 添付するファイルが見つからないときに、警告だけで Release を作らない
+        fail_on_unmatched_files: true
         draft: false
         prerelease: ${{ contains(github.ref_name, '-') }}
       env:

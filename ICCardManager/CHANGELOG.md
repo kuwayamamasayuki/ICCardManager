@@ -12,6 +12,9 @@
   - 一律の無視をやめ、上げないパッケージ（FluentAssertions 8.0 以降・coverlet.collector 4.0 以降・Microsoft.CodeAnalysis.NetAnalyzers 9.0 以降）だけを理由とともに指定した。メジャー更新の PR も作られるようになる
   - インストーラーに同梱する DebugDataViewer を監視対象に加えた。同じパッケージの更新は、全プロジェクト分を 1 つの PR にまとめる
   - 全 csproj が監視対象にあることなどを `DependabotConfigConventionTests`（22 件）で検査する。07_テスト設計書に UT-155 を追加。単体テスト 10,960→10,982、合計 11,241→11,263
+- Issue #2504 `release.yml` を、ビルド・テスト・発行を行う読み取りだけのジョブと、GitHub Release を作るだけの書き込みのジョブに分けた。NuGet パッケージのビルド用スクリプトやテストのコードが、リポジトリに書き込めるトークンと同じジョブで動かないようにするため
+  - 全ワークフローの `actions/checkout` に `persist-credentials: false` を付けた。アクションの commit SHA での固定を、リポジトリ設定でも必須にした
+  - 開発者ガイド §5.9 に規約を追加。07_テスト設計書に UT-157 を追加。単体テスト +16（`CiWorkflowConventionTests` 38→54）で 10,982→10,998、合計 11,263→11,279
 
 **CI・開発環境**
 - Issue #2502 main のルールセットに PR 必須（承認数 0）と CI 必須（`ci-result`）を追加した。これまでは削除と強制 push の禁止だけで、CI が失敗した PR もマージできた（直近 200 件に 3 件）

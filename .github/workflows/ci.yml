@@ -40,6 +40,7 @@ jobs:
       if: github.event_name == 'pull_request'
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
+        persist-credentials: false
         # PR の HEAD は base へマージした仮のコミット。1 つ目の親（base）との差分が PR の変更になる
         fetch-depth: 2
 
@@ -96,6 +97,8 @@ jobs:
     steps:
     - name: Checkout
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
 
     # SDK はランナーのイメージに入っているものを使い、global.json（8.0.400 + latestFeature）を満たす SDK が
     # 無いときだけ setup-dotnet で入れる（全ワークフロー共通）。setup-dotnet は「8.0 系の最新パッチ」を求めるため、
@@ -236,6 +239,8 @@ jobs:
     steps:
     - name: Checkout
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
 
     # SDK の確認・導入と NuGet のキャッシュは build-and-test と同じ（理由はそちらの注記）。
     - name: Check preinstalled .NET SDK
@@ -292,6 +297,8 @@ jobs:
     steps:
     - name: Checkout
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
 
     # SDK の確認・導入と NuGet のキャッシュは build-and-test と同じ（理由はそちらの注記）。
     - name: Check preinstalled .NET SDK
