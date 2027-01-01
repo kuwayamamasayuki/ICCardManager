@@ -157,7 +157,9 @@ jobs:
           release-files/SHA256SUMS.txt
         # 添付するファイルが見つからないときに、警告だけで Release を作らない
         fail_on_unmatched_files: true
-        draft: false
+        # 下書きで作る（Issue #2505）。公開すると成果物とタグを変更できなくなる（immutable releases）ため、インストーラーの
+        # 添付・本文の更新・照合まで終えてから tools/publish-release.ps1 が公開する
+        draft: true
         prerelease: ${{ contains(github.ref_name, '-') }}
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

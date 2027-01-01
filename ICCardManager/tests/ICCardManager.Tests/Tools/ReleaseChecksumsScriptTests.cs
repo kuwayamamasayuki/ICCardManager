@@ -315,6 +315,7 @@ namespace ICCardManager.Tests.Tools
                 new[] { folder + "/ICCardManager-${{ github.ref_name }}.zip", folder + "/SHA256SUMS.txt" },
                 "受け取ったファイルをすべて Release に添付する");
             Scalar(with, "fail_on_unmatched_files").Should().Be("true");
+            Scalar(with, "draft").Should().Be("true", "公開すると変更できないので、そろえて照合してから publish-release.ps1 が公開する（Issue #2505）");
             var body = Scalar(with, "body")!;
             body.Should().Contain("${{ needs.build-release.outputs.zip-sha256 }}  ICCardManager-${{ github.ref_name }}.zip");
             body.Should().Contain("Get-FileHash -Algorithm SHA256");
@@ -345,7 +346,7 @@ namespace ICCardManager.Tests.Tools
         {
             var text = ScriptCode(PublishScriptPath);
 
-            var view = text.IndexOf("$assetsJson = Invoke-Gh release view $TagName --json assets", StringComparison.Ordinal);
+            var view = text.IndexOf("$assetsJson = Invoke-Gh release view $TagName --json \"assets,isDraft\"", StringComparison.Ordinal);
             var test = text.IndexOf("Test-ReleaseAssetUploaded -ViewJson ($assetsJson -join \"`n\") -Name $Sha256SumsFileName", StringComparison.Ordinal);
             var notReady = text.IndexOf("if (-not $assetReady) {", StringComparison.Ordinal);
             var download = text.IndexOf("release download $TagName", StringComparison.Ordinal);
