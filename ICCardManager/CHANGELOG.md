@@ -8,6 +8,11 @@
   - 判定を `tools/check-vulnerable-packages.ps1` に切り出し、表の文字列ではなく `--format json` の構造を読む。復元していない・プロジェクトが 0 件・脆弱性の情報を持つ nuget.org を調べていない・JSON を読めないときは「脆弱性なし」とせず失敗にする（フォルダーの取得元だけを調べると、脆弱なパッケージがあっても空の結果と終了コード 0 が返ることを実測した）
   - 週次・main への push・手動に加え、依存（csproj・ロックファイル・`Directory.Build.*`・`nuget.config`）を変える PR でも実行する。リリース前のチェックも同じスクリプトにそろえた
   - 推移的依存に脆弱性が見つかったときの直し方を開発者ガイド §5.7 に追記。07_テスト設計書に UT-153 を追加。単体テスト +20（`Tools/CheckVulnerablePackagesScriptTests` 18 件を新設、`CiWorkflowConventionTests` 35→37）で 10,866→10,886、合計 11,147→11,167
+- Issue #2506 配布するインストーラーを GitHub Actions で作り、どのコミットから作られたかを示す署名付きの証明（来歴の証明）を付けるようにした。次の版から、`gh attestation verify` で確かめられる（IT担当者ガイド §8.6）
+  - Inno Setup・pandoc・LibreOffice は版と SHA-256 を固定して導入する（`tools/install-build-tools.ps1`）。マニュアルの PDF は LibreOffice で変換する
+  - **マニュアルの変換に失敗したら、インストーラーを作らずに止まるようにした**。これまでは警告だけで続行し、以前の版の .docx・.pdf が同梱され得た
+  - `tools/publish-release.ps1` はビルドとアップロードをやめ（`-SkipBuild` を廃止）、証明を検証してから公開する。`gh attestation verify` の使える新しい GitHub CLI が要る
+  - リリース手順（DISTRIBUTION.md・release スキル・開発者ガイド §8.2）を更新。07_テスト設計書に UT-159 を追加。単体テスト 11,011→11,034、合計 11,292→11,315
 - Issue #2505 公開した GitHub Release の添付ファイルとタグを、後から差し替えられないようにした（immutable releases と、`v*` タグの更新・削除の禁止）。次の版から効く
   - `release.yml` は Release を下書きで作り、`tools/publish-release.ps1` が、GitHub に載っている添付ファイルのハッシュを `SHA256SUMS.txt` と照合してから最後に公開する。公開済みの版には何もせず、版を上げて出し直すよう案内する
   - リリース手順（DISTRIBUTION.md・release スキル・開発者ガイド §8.2）と、IT担当者ガイド §8.6「照合で検知できる範囲」を更新。07_テスト設計書に UT-158 を追加。単体テスト 10,998→11,011、合計 11,279→11,292（`Tools/PublishReleaseScriptTests` 13 件）
