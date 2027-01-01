@@ -1,4 +1,6 @@
 # タグ付け + ビルド + GitHub Release公開スクリプト
+# release.yml が下書きで作った Release に、インストーラー・SHA256SUMS.txt・本文をそろえ、照合してから最後に公開する。
+# 公開した Release は成果物もタグも変更できない（immutable releases。Issue #2505）ので、再実行できるのは下書きの間だけ
 # 使用方法: pwsh.exe -File tools/publish-release.ps1 -Version 1.25.1 [-SkipBuild] [-SkipTag] [-Force] [-ReleaseWaitSeconds 900]
 
 param(
@@ -99,6 +101,14 @@ function ConvertTo-WslPath {
     return $WindowsPath
 }
 
+# 公開済みの Release は変更できないので、そこで止まる（Issue #2505）
+function Stop-AlreadyPublished {
+    Write-Fail "GitHub Release ${TagName} は既に公開されています。公開後は成果物もタグも変更できません"
+    Write-Host "  誤りを直すときは、バージョンを上げて出し直してください（直したものを main へマージ → tools/release.ps1 -Version <次の版>）" -ForegroundColor Yellow
+    Write-Host "  本文だけの誤りは GitHub の画面か gh release edit ${TagName} --notes-file で直せます" -ForegroundColor Yellow
+    exit 1
+}
+
 # ─────────────────────────────────────────────────
 # 1. 前提チェック
 # ─────────────────────────────────────────────────
@@ -118,6 +128,13 @@ if ($script:UseWslGh) {
 } else {
     Write-Success "git / gh コマンド確認済み"
 }
+
+# 既に公開した版ではないか（タグやビルドの前に確かめる）。まだ Release が無ければ gh が失敗するので、そのまま進む
+$stateJson = Invoke-Gh release view $TagName --json isDraft 2>$null
+if ($LASTEXITCODE -eq 0 -and (Get-ReleaseState -ViewJson ($stateJson -join "`n")) -eq "published") {
+    Stop-AlreadyPublished
+}
+Write-Success "${TagName} はまだ公開されていません"
 
 # mainブランチ上か
 $currentBranch = git -C $ProjectRoot rev-parse --abbrev-ref HEAD
@@ -255,11 +272,14 @@ $assetReady = $false
 Write-Host "  GitHub Actionのリリース作成と ${Sha256SumsFileName} の添付を待機中..." -ForegroundColor Gray
 
 while ($true) {
-    $assetsJson = Invoke-Gh release view $TagName --json assets 2>$null
+    $assetsJson = Invoke-Gh release view $TagName --json "assets,isDraft" 2>$null
     if ($LASTEXITCODE -eq 0) {
         if (-not $releaseFound) {
             $releaseFound = $true
             Write-Success "GitHub Release ${TagName} を検出"
+        }
+        if ((Get-ReleaseState -ViewJson ($assetsJson -join "`n")) -eq "published") {
+            Stop-AlreadyPublished
         }
         if (Test-ReleaseAssetUploaded -ViewJson ($assetsJson -join "`n") -Name $Sha256SumsFileName) {
             $assetReady = $true
@@ -361,7 +381,7 @@ if (-not [string]::IsNullOrWhiteSpace($releaseNotes) -and -not $fullReleaseNotes
 
 # インストーラーexeと、その行を加えた SHA256SUMS.txt をアップロード（--clobber で上書き対応）。
 # 本文の書き換えより先に行う。本文を先に書き換えると、アップロードに失敗したときに本文のハッシュ（新しいインストーラー）と
-# 添付（古いインストーラー・ZIP の行だけの SHA256SUMS.txt）が食い違ったまま公開される（Issue #2268）
+# 添付（古いインストーラー・ZIP の行だけの SHA256SUMS.txt）が食い違ったまま残る（Issue #2268）
 Invoke-Gh release upload $TagName (ConvertTo-WslPath $InstallerOutput) (ConvertTo-WslPath $checksumsFile) --clobber
 if ($LASTEXITCODE -ne 0) {
     Write-Fail "インストーラーと ${Sha256SumsFileName} のアップロードに失敗しました"
@@ -405,7 +425,57 @@ Remove-Item -LiteralPath $notesFile -ErrorAction SilentlyContinue
 Write-Success "リリースノート更新完了（${bodyLength} 文字。読み戻して確認済み）"
 
 # ─────────────────────────────────────────────────
-# 6. 結果出力
+# 6. 照合して公開
+# ─────────────────────────────────────────────────
+
+Write-Step "照合と公開"
+
+# 公開の前に、GitHub に載っている添付ファイルがチェックサムとちょうど一致することを確かめる（Issue #2505）。
+# 添付の digest は gh release view では取れない版があるため、API で Release を 1 件読む（番号は uploadUrl にある）
+$resumeHint = "  原因を直し、-SkipTag -SkipBuild を付けて再実行してください（まだ下書きなので、やり直せます）"
+$uploadUrl = Invoke-Gh release view $TagName --json uploadUrl -q ".uploadUrl"
+if ($LASTEXITCODE -ne 0 -or "$uploadUrl" -notmatch '/repos/(?<path>[^/]+/[^/]+/releases/\d+)/assets') {
+    Write-Fail "GitHub Release ${TagName} の番号を取得できませんでした（gh release view）"
+    Write-Host $resumeHint -ForegroundColor Yellow
+    exit 1
+}
+$releaseApiPath = "repos/$($Matches['path'])"
+$releaseJson = Invoke-Gh api $releaseApiPath
+$expectedAssets = @($checksums) + @(Get-Sha256SumLine -Path $checksumsFile)
+$problems = Get-ReleaseAssetProblems -ReleaseJson ($releaseJson -join "`n") -Lines $expectedAssets
+if ($problems.Count -gt 0) {
+    Write-Fail "GitHub Release ${TagName} の添付ファイルがチェックサムと一致しないため、公開しません"
+    foreach ($problem in $problems) {
+        Write-Host "  - $problem" -ForegroundColor Red
+    }
+    Write-Host $resumeHint -ForegroundColor Yellow
+    exit 1
+}
+Write-Success "添付ファイルが SHA-256 と一致することを確認（$($expectedAssets.Count) 件）"
+
+Invoke-Gh release edit $TagName --draft=false
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail "GitHub Release ${TagName} を公開できませんでした（gh release edit --draft=false）"
+    Write-Host $resumeHint -ForegroundColor Yellow
+    exit 1
+}
+
+# 終了コードは成功の根拠にしない（Issue #2246）。公開されたことと、変更できなくなったことを読み戻して確かめる
+$published = $null
+try { $published = ((Invoke-Gh api $releaseApiPath) -join "`n") | ConvertFrom-Json } catch { $published = $null }
+if ($null -eq $published -or $published.draft -ne $false) {
+    Write-Fail "GitHub Release ${TagName} が公開されたことを確かめられませんでした"
+    Write-Host "  gh release view ${TagName} で状態を確かめてください。下書きのままなら -SkipTag -SkipBuild を付けて再実行できます" -ForegroundColor Yellow
+    exit 1
+}
+if ($published.immutable -eq $true) {
+    Write-Success "公開しました（以後、成果物とタグは変更できません）"
+} else {
+    Write-Warn "公開しましたが、変更できない状態（immutable）になっていません。リポジトリの Settings → General → Releases の「Enable release immutability」を確認してください"
+}
+
+# ─────────────────────────────────────────────────
+# 7. 結果出力
 # ─────────────────────────────────────────────────
 
 Write-Step "リリース完了"

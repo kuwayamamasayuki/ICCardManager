@@ -68,6 +68,7 @@ if ($Force) {
 if ($LASTEXITCODE -ne 0) {
     Write-Host "`n✗ Phase 2 が失敗しました。" -ForegroundColor Red
     Write-Host "  リカバリ: pwsh.exe -File tools/publish-release.ps1 -Version ${Version} [-SkipTag] [-SkipBuild]" -ForegroundColor Yellow
+    Write-Host "  （再実行できるのは Release が下書きの間だけです。公開後は版を上げて出し直してください）" -ForegroundColor Yellow
     exit 1
 }
 

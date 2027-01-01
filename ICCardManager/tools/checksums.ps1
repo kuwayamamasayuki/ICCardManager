@@ -134,6 +134,58 @@ function New-ChecksumsMarkdown {
     return , [string[]]$section
 }
 
+# GitHub の API が返す Release（1 件の JSON）の添付ファイルが、チェックサムの行とちょうど一致するか。
+# 食い違いの説明を返す（空なら一致）。公開すると差し替えられない（immutable releases。Issue #2505）ため、公開の直前に、
+# 手元のファイルではなく GitHub に載っている中身（API の digest）を確かめる。読めない・digest が無いときも食い違いとする。
+function Get-ReleaseAssetProblems {
+    param(
+        [AllowNull()][AllowEmptyString()][string]$ReleaseJson,
+        [Parameter(Mandatory = $true)][string[]]$Lines
+    )
+    $problems = New-Object System.Collections.Generic.List[string]
+    $release = $null
+    if (-not [string]::IsNullOrWhiteSpace($ReleaseJson)) {
+        try { $release = $ReleaseJson | ConvertFrom-Json } catch { $release = $null }
+    }
+    if ($null -eq $release -or $null -eq $release.assets) {
+        $problems.Add("Release の情報を読めませんでした")
+        return , $problems.ToArray()
+    }
+
+    $expected = @{}
+    foreach ($line in $Lines) {
+        $expected[(Get-Sha256SumLineName $line)] = $line.Substring(0, 64)
+    }
+    $found = @{}
+    foreach ($asset in @($release.assets)) {
+        if ($null -eq $asset) { continue }
+        $found["$($asset.name)"] = $true
+        if (-not $expected.ContainsKey("$($asset.name)")) {
+            $problems.Add("$($asset.name): チェックサムに載っていないファイルが添付されています")
+        } elseif ($asset.state -ne 'uploaded') {
+            $problems.Add("$($asset.name): アップロードが完了していません（$($asset.state)）")
+        } elseif ($asset.digest -ne "sha256:$($expected["$($asset.name)"])") {
+            $problems.Add("$($asset.name): SHA-256 が一致しません（GitHub 上: $($asset.digest)）")
+        }
+    }
+    foreach ($name in $expected.Keys) {
+        if (-not $found.ContainsKey($name)) {
+            $problems.Add("${name}: 添付されていません")
+        }
+    }
+    return , $problems.ToArray()
+}
+
+# `gh release view --json isDraft` などの出力から、Release の状態を返す: draft（下書き）／published（公開済み）／unknown（読めない）
+function Get-ReleaseState {
+    param([AllowNull()][AllowEmptyString()][string]$ViewJson)
+    if ([string]::IsNullOrWhiteSpace($ViewJson)) { return "unknown" }
+    try { $view = $ViewJson | ConvertFrom-Json } catch { return "unknown" }
+    if ($view.isDraft -eq $true) { return "draft" }
+    if ($view.isDraft -eq $false) { return "published" }
+    return "unknown"
+}
+
 # `gh release view --json assets` の出力に、添付が済んだ（state が uploaded の）指定名のアセットがあるか。
 # Release の作成とアセットの添付は別の操作なので、Release が見えてもアセットはまだ無いことがある。
 # 解析できない出力は「まだ無い」と扱う（待機の上限で止まる）。
