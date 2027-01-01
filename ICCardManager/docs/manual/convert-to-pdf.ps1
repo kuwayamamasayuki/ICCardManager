@@ -44,6 +44,47 @@ Write-Host " マニュアル PDF変換" -ForegroundColor Cyan
 Write-Host "======================================" -ForegroundColor Cyan
 Write-Host ""
 
+# LibreOffice で使うフォントの置き換え（Issue #2506）。CI の Windows には Word のひな形が指定するフォントが無く、
+# そのままだと LibreOffice が中国語・韓国語のフォントで代用し、「ー」などの字形が変わる
+$FontSubstitutes = [ordered]@{
+    "游明朝" = "Yu Gothic"; "Yu Mincho" = "Yu Gothic"
+    "游ゴシック Light" = "Yu Gothic"; "Yu Gothic Light" = "Yu Gothic"
+    "ＭＳ 明朝" = "Yu Gothic"; "MS Mincho" = "Yu Gothic"
+    "ＭＳ ゴシック" = "Yu Gothic"; "MS Gothic" = "Yu Gothic"
+    "Aptos" = "Segoe UI"; "Aptos Display" = "Segoe UI"
+}
+
+# フォントの置き換えを書いた LibreOffice のユーザープロファイルを作る。専用のプロファイルなので、
+# 開いている LibreOffice があっても変換でき、利用者の設定も変わらない
+function New-SofficeProfile {
+    param([Parameter(Mandatory = $true)][string]$Directory)
+
+    Add-Type -AssemblyName System.Drawing
+    foreach ($font in @($FontSubstitutes.Values | Select-Object -Unique)) {
+        try { (New-Object System.Drawing.FontFamily $font).Dispose() }
+        catch { throw "フォント「$font」がインストールされていないため、正しい字形の PDF を作れません" }
+    }
+
+    $lines = @(
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
+        '<item oor:path="/org.openoffice.Office.Common/Font/Substitution"><prop oor:name="Replacement" oor:op="fuse"><value>true</value></prop></item>'
+    )
+    $index = 0
+    foreach ($font in $FontSubstitutes.Keys) {
+        $lines += '<item oor:path="/org.openoffice.Office.Common/Font/Substitution/FontPairs"><node oor:name="_{0}" oor:op="replace">' -f $index++
+        $lines += '<prop oor:name="ReplaceFont" oor:op="fuse"><value>{0}</value></prop>' -f $font
+        $lines += '<prop oor:name="SubstituteFont" oor:op="fuse"><value>{0}</value></prop>' -f $FontSubstitutes[$font]
+        $lines += '<prop oor:name="Always" oor:op="fuse"><value>true</value></prop>'
+        $lines += '<prop oor:name="OnScreenOnly" oor:op="fuse"><value>false</value></prop></node></item>'
+    }
+    $lines += '</oor:items>'
+
+    $userDir = Join-Path $Directory "user"
+    New-Item -ItemType Directory -Path $userDir -Force | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $userDir "registrymodifications.xcu"), ($lines -join "`n"), (New-Object System.Text.UTF8Encoding $false))
+}
+
 # 変換結果の追跡
 $ConvertedCount = 0
 $SkippedCount = 0
@@ -91,17 +132,28 @@ foreach ($Manual in $Manuals) {
 if ($Pending.Count -gt 0 -and -not [string]::IsNullOrEmpty($SofficePath)) {
     # LibreOffice（Word の無い CI 用。Issue #2506）。soffice は失敗しても終了コード 0 を返すことがあるので、
     # 出力ファイルが新しく作られたことを成功の根拠にする
-    foreach ($Manual in $Pending) {
-        $OutputPath = Join-Path $ScriptDir $Manual.Pdf
-        Write-Host "[$($Manual.Name)] 変換中（LibreOffice）..." -ForegroundColor Yellow
-        Remove-Item -LiteralPath $OutputPath -ErrorAction SilentlyContinue
-        & $SofficePath --headless --norestore --convert-to pdf --outdir $ScriptDir (Join-Path $ScriptDir $Manual.Docx) | Out-Host
-        if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $OutputPath)) {
-            $ConvertedCount++
-        } else {
-            Write-Host "  エラー: 変換に失敗しました（終了コード $LASTEXITCODE）" -ForegroundColor Red
-            $ErrorCount++
+    $ProfileDir = Join-Path ([System.IO.Path]::GetTempPath()) ("iccm-soffice-" + [guid]::NewGuid().ToString("N"))
+    try {
+        New-SofficeProfile -Directory $ProfileDir
+        $ProfileArg = "-env:UserInstallation=" + ([uri]$ProfileDir).AbsoluteUri
+        foreach ($Manual in $Pending) {
+            $OutputPath = Join-Path $ScriptDir $Manual.Pdf
+            Write-Host "[$($Manual.Name)] 変換中（LibreOffice）..." -ForegroundColor Yellow
+            try {
+                # 消せない古い PDF を「新しく作られた」と数えないよう、削除の失敗はエラーにする
+                if (Test-Path -LiteralPath $OutputPath) { Remove-Item -LiteralPath $OutputPath }
+                & $SofficePath $ProfileArg --headless --norestore --convert-to pdf --outdir $ScriptDir (Join-Path $ScriptDir $Manual.Docx) | Out-Host
+                if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $OutputPath)) { throw "終了コード $LASTEXITCODE" }
+                $ConvertedCount++
+            }
+            catch {
+                Write-Host "  エラー: 変換に失敗しました（$($_.Exception.Message)）" -ForegroundColor Red
+                $ErrorCount++
+            }
         }
+    }
+    finally {
+        Remove-Item -LiteralPath $ProfileDir -Recurse -Force -ErrorAction SilentlyContinue
     }
 } elseif ($Pending.Count -gt 0) {
     Write-Host ""
