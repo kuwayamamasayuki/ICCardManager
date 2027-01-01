@@ -8,6 +8,9 @@
   - 判定を `tools/check-vulnerable-packages.ps1` に切り出し、表の文字列ではなく `--format json` の構造を読む。復元していない・プロジェクトが 0 件・脆弱性の情報を持つ nuget.org を調べていない・JSON を読めないときは「脆弱性なし」とせず失敗にする（フォルダーの取得元だけを調べると、脆弱なパッケージがあっても空の結果と終了コード 0 が返ることを実測した）
   - 週次・main への push・手動に加え、依存（csproj・ロックファイル・`Directory.Build.*`・`nuget.config`）を変える PR でも実行する。リリース前のチェックも同じスクリプトにそろえた
   - 推移的依存に脆弱性が見つかったときの直し方を開発者ガイド §5.7 に追記。07_テスト設計書に UT-153 を追加。単体テスト +20（`Tools/CheckVulnerablePackagesScriptTests` 18 件を新設、`CiWorkflowConventionTests` 35→37）で 10,866→10,886、合計 11,147→11,167
+- Issue #2507 配布物に含まれるライブラリの機械可読な一覧（SBOM。CycloneDX 形式）を、版ごとに GitHub Release へ添付するようにした。次の版から、脆弱性が公表されたときに影響を受ける版を調べられる
+  - `release.yml` が `tools/new-sbom.ps1` で作る。本体と DebugDataViewer の NuGet パッケージに `felicalib.dll` を足し、配布する DLL と SHA-256 で突き合わせて、食い違えば止まる。`SHA256SUMS.txt` と来歴の証明の対象にもなる
+  - 調べ方を開発者ガイド §5.7、導入先の情報システム部門への渡し方を IT担当者ガイド §8.6 に追記。07_テスト設計書に UT-160 を追加。単体テスト 11,046→11,059、合計 11,327→11,340
 - Issue #2506 配布するインストーラーを GitHub Actions で作り、どのコミットから作られたかを示す署名付きの証明（来歴の証明）を付けるようにした。次の版から、`gh attestation verify` で確かめられる（IT担当者ガイド §8.6）
   - Inno Setup・pandoc・LibreOffice は版と SHA-256 を固定して導入する（`tools/install-build-tools.ps1`）。マニュアルの PDF は LibreOffice で変換する。Word と同じ見た目になるよう、段落スタイルの定義とフォントの指定を補う
   - **マニュアルの変換に失敗したら、インストーラーを作らずに止まるようにした**。これまでは警告だけで続行し、以前の版の .docx・.pdf が同梱され得た

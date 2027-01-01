@@ -245,7 +245,7 @@ installer/output/ICCardManager_Setup_1.0.7.exe
 5. `release.yml` を変えた後の最初のリリースでは、タグを打つ前に main で試走する: `gh workflow run release.yml --ref main`（Release は作られない）
 6. `pwsh.exe -File ./tools/publish-release.ps1 -Version X.Y.Z` を実行する。次をまとめて行う
    1. タグを作成してプッシュする
-   2. `release.yml` が ZIP・インストーラー・`SHA256SUMS.txt` を作り、来歴の証明を付け、**下書き**の Release に添付するのを待つ
+   2. `release.yml` が ZIP・インストーラー・SBOM（部品の一覧 `ICCardManager_X.Y.Z.cdx.json`。Issue #2507）・`SHA256SUMS.txt` を作り、来歴の証明を付け、**下書き**の Release に添付するのを待つ
    3. Release 本文をそろえ、添付ファイルの SHA-256 と来歴の証明を検証する
    4. 公開する
 7. Release ページに「Immutable」と表示されていることを確かめる
