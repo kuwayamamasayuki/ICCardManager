@@ -25,7 +25,8 @@ namespace ICCardManager.Tests;
 /// <para>
 /// 対象外: <c>Skip.If</c> / <c>Skip.IfNot</c> による実行時のスキップ（UI テストが環境の有無の判定に使う）。
 /// 検出できない形: テストや <c>[Fact]</c> の削除・コメントアウト、<c>#if</c> や csproj でのコンパイルからの除外、
-/// 本体の先頭での <c>return</c>、外部のパッケージの属性が内部で行う <c>Skip</c> の設定、リフレクション。
+/// 本体の先頭での <c>return</c>、外部のパッケージの属性が内部で行う <c>Skip</c> の設定、リフレクション、
+/// 無条件の <c>Skip.If(true, …)</c>、<c>[Trait("Category", "UI")]</c> 等を付けて CI のフィルターから外す形。
 /// </para>
 /// </remarks>
 public class TestSkipConventionTests
