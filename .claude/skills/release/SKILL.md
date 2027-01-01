@@ -41,6 +41,7 @@ CVE スキャンの詳細プロセスは `docs/manual/開発者ガイド.md` §5
 pwsh.exe -File ./tools/release.ps1 -Version X.Y.Z
 ```
 - Phase 1: バージョンバンプ → PR作成 → CIチェック待ち → squashマージ → main最新化
+  - CI の完了は最大 30 分待つ。失敗・時間切れのときはマージせずに止まるので、CI の成功後に表示されたコマンドでマージし、Phase 2 だけを実行する（CI の成功は main のルールセットの条件。Issue #2502）
 - Phase 2: タグ → インストーラービルド → GitHub Release更新（リリースノート+exe+SHA256SUMS.txt）
 - `-DryRun` でCHANGELOG生成と差分プレビューのみ
 - `-Force` でタグ作成時の確認プロンプトをスキップ

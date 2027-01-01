@@ -1011,7 +1011,8 @@ jobs:
     /// 整形の違反は CI の失敗として扱う（Issue #2161）。#2161 まで code-quality ジョブの検査ステップには
     /// <c>continue-on-error: true</c> が付いており、違反があっても CI は緑のままだった（コードスタイルの検査が実質的に機能していなかった）。
     /// ステップの指定だけでなく、ジョブ単位の指定と、ジョブ・ステップの <c>if:</c> も見る — スキップされたジョブは
-    /// 必須チェックでも合格扱いになる。<c>needs:</c> も持たせない（依存先がスキップ・失敗すると、このジョブもスキップされる）。
+    /// 合格扱いになるため、ジョブの <c>if:</c> / <c>needs:</c> は「文書だけの PR では動かさない」の 1 つの形だけを認める
+    /// （Issue #2502。そのほかの理由のスキップは集約ジョブ ci-result が失敗にする）。
     /// </summary>
     [Fact]
     public void コード整形の検証の失敗がCIの失敗として扱われること()
@@ -1024,8 +1025,9 @@ jobs:
             var jobLevel = string.Join("\n", SplitLines(jobBlock).Where(l => IndentOf(l) <= 4));
             AllowsFailure(jobLevel).Should().BeFalse(
                 $"ジョブ {job} に continue-on-error があると、整形の違反でジョブが失敗しても CI は緑になる");
-            Regex.IsMatch(jobLevel, @"^    (if|needs):", RegexOptions.Multiline).Should().BeFalse(
-                $"ジョブ {job} に if: / needs: があると、条件次第でジョブがスキップされ、スキップは合格として扱われる");
+            Regex.Matches(jobLevel, @"^    (?:if|needs):.*$", RegexOptions.Multiline).Cast<Match>().Select(m => m.Value.Trim())
+                .Should().BeEquivalentTo(new[] { "needs: changes", "if: " + CodeChangedCondition },
+                    $"ジョブ {job} をスキップしてよいのは文書だけの PR に限る（スキップは合格として扱われる。ci-result がその場合だけ認める。Issue #2502）");
 
             AllowsFailure(step).Should().BeFalse(
                 $"ジョブ {job} の整形検証ステップに continue-on-error があると、違反があっても CI は緑になる（Issue #2161）: {step}");
@@ -1557,6 +1559,52 @@ jobs:
                     ".github/workflows/vulnerability-scan.yml",
                 },
                 "依存と取得元・判定のどれを変えても、main に入る前に調べる");
+        }
+    }
+
+    /// <summary>重いジョブを動かす条件（Issue #2502）。文書だけの PR では動かさない。</summary>
+    private const string CodeChangedCondition = "needs.changes.outputs.code == 'true'";
+
+    /// <summary>
+    /// ci.yml がどの PR でも起動し、集約ジョブ ci-result がすべてのジョブの結果を見ること（Issue #2502）。
+    /// </summary>
+    /// <remarks>
+    /// main のルールセットは ci-result の成功を必須にしている。<c>paths</c> 等で起動を絞ると結果が報告されず、その PR は
+    /// 「待機中」のままマージできない。ci-result の名前を変えたときも同じ。逆に、ci-result がスキップされる・一部のジョブを
+    /// 見ないと、CI が失敗した PR をマージできてしまう。結果の判定そのものは <c>CiResultScriptTests</c> が実行して確かめる。
+    /// </remarks>
+    [Fact]
+    public void ci_ymlは常に起動し集約ジョブがすべてのジョブの結果を見ること()
+    {
+        var root = LoadWorkflow(File.ReadAllText(CiWorkflowPath));
+
+        var pullRequest = Child((YamlMappingNode)Child(root, "on")!, "pull_request").Should().BeOfType<YamlMappingNode>().Subject;
+        pullRequest.Children.Select(c => KeyText(c.Key)).Should().Equal(new[] { "branches" }, "paths / paths-ignore / types で起動を絞らない");
+        AllScalars(Child(pullRequest, "branches")!).Should().Equal("main");
+
+        var jobs = WorkflowJobs(root).ToDictionary(j => j.Name, j => (YamlMappingNode)j.Node);
+        jobs.Should().ContainKeys("changes", "build-and-test", "code-quality", "build-warnings", "ci-result");
+        foreach (var pair in jobs)
+        {
+            Child(pair.Value, "continue-on-error").Should().BeNull($"ジョブ {pair.Key} の失敗が成功として集約される");
+        }
+
+        Child(jobs["changes"], "if").Should().BeNull();
+        Child(jobs["changes"], "needs").Should().BeNull();
+
+        var result = jobs["ci-result"];
+        ((YamlScalarNode)Child(result, "if")!).Value.Should().Be("always()", "前のジョブが失敗したときにスキップされると、合格として扱われる");
+        Child(result, "name").Should().BeNull("name: を付けるとチェックの名前が変わり、ルールセットの必須チェックが報告されなくなる");
+        Child(result, "strategy").Should().BeNull("matrix を付けるとチェックの名前が変わる");
+        AllScalars(Child(result, "needs")!).Should().BeEquivalentTo(jobs.Keys.Where(k => k != "ci-result"), "ジョブを足したら集約の対象にも足す");
+        var steps = Child(result, "steps").Should().BeOfType<YamlSequenceNode>().Subject.Children;
+        steps.Should().ContainSingle().Which.Should().BeOfType<YamlMappingNode>().Subject.Children.Select(c => KeyText(c.Key))
+            .Should().BeEquivalentTo(new[] { "name", "shell", "env", "run" }, "ステップの if: / continue-on-error: は失敗を見えなくする");
+
+        foreach (var pair in jobs.Where(j => j.Key != "changes" && j.Key != "ci-result"))
+        {
+            AllScalars(Child(pair.Value, "needs")!).Should().Equal(new[] { "changes" }, $"ジョブ {pair.Key}");
+            ((YamlScalarNode)Child(pair.Value, "if")!).Value.Should().Be(CodeChangedCondition, $"ジョブ {pair.Key}");
         }
     }
 
