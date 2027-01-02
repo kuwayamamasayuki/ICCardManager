@@ -113,7 +113,7 @@ Source: "..\publish\*.config"; DestDir: "{app}"; Flags: ignoreversion skipifsour
 Source: "..\publish\*.json"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 
 ; x86ネイティブDLL（SQLite Interop等）
-Source: "..\publish\x86\*"; DestDir: "{app}\x86"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
+Source: "..\publish\x86\*"; DestDir: "{app}\x86"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 ; アイコンファイル（「設定」→「アプリ」で表示されるアイコン）
 Source: "app.ico"; DestDir: "{app}"; Flags: ignoreversion

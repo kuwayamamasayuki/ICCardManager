@@ -157,4 +157,20 @@
     </EmbeddedResource>
   </ItemGroup>
 
+  <!-- Issue #2530: SQLite のネイティブ DLL を dotnet publish の出力に含める。
+       パッケージ（Stub.System.Data.SQLite.Core.NetFramework）はビルドの出力へコピーするだけで、発行の出力には含めない。
+       そのため発行した中身をそのまま圧縮した配布 ZIP では、データベースを開けなかった。
+       パッケージの ContentSQLiteInteropFiles を使わないのは、本体（32bit）に要らない x64 用まで入り、参照元のプロジェクトへも伝わるため。 -->
+  <Target Name="IncludeSqliteInteropInPublish" BeforeTargets="ComputeResolvedFilesToPublishList">
+    <ItemGroup>
+      <SqliteInteropToPublish Include="@(SQLiteInteropFiles)" Condition="'%(RecursiveDir)' == 'x86\'" />
+      <ResolvedFileToPublish Include="@(SqliteInteropToPublish)">
+        <RelativePath>x86\%(Filename)%(Extension)</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      </ResolvedFileToPublish>
+    </ItemGroup>
+    <Error Condition="'@(SqliteInteropToPublish)' == ''"
+           Text="SQLite.Interop.dll（x86）が System.Data.SQLite.Core のパッケージに見つかりません。パッケージの構成が変わっていないか確認してください。" />
+  </Target>
+
 </Project>

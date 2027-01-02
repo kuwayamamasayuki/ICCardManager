@@ -90,7 +90,13 @@ jobs:
 
     - name: Create ZIP
       run: |
-        Compress-Archive -Path ./publish/* -DestinationPath "ICCardManager-$env:REF_NAME.zip"
+        $zipPath = Join-Path $PWD "ICCardManager-$env:REF_NAME.zip"
+        Compress-Archive -Path ./publish/* -DestinationPath $zipPath
+        # SQLite のネイティブ DLL が無い ZIP は、展開してもデータベースを開けない（Issue #2530）
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+        try { $names = @($zip.Entries | ForEach-Object { $_.FullName.Replace('\', '/') }) } finally { $zip.Dispose() }
+        if ($names -notcontains "x86/SQLite.Interop.dll") { throw "ZIP に x86/SQLite.Interop.dll がありません（$zipPath）" }
 
     # インストーラーも CI で作る（Issue #2506）。道具は版と SHA-256 を固定して導入する（ランナーに入っている版は使わない）
     - name: Build installer
