@@ -25,6 +25,8 @@ namespace ICCardManager.Tests.Tools
 
         private static string ToolsScriptPath => Path.Combine(ProjectDir, "tools", "install-build-tools.ps1");
 
+        private string SqliteInteropPath => Path.Combine(_tempDir, "publish", "x86", "SQLite.Interop.dll");
+
         private static string InstallerDir => Path.Combine(ProjectDir, "installer");
 
         private readonly string _tempDir = Path.Combine(Path.GetTempPath(), "installer-build-" + Guid.NewGuid().ToString("N"));
@@ -139,6 +141,40 @@ namespace ICCardManager.Tests.Tools
             }
         }
 
+        /// <summary>Issue #2530: SQLite のネイティブ DLL が無いと、インストール先でデータベースを開けない。</summary>
+        [Fact]
+        public void 発行した中にSQLiteのDLLが無ければ_インストーラーを作らずに止まる()
+        {
+            var marker = PrepareInstallerFolder(failing: null);
+            File.Delete(SqliteInteropPath);
+
+            var result = RunBuildInstaller();
+
+            result.ExitCode.Should().NotBe(0);
+            (result.StdOut + result.StdErr).Should().Contain("SQLite.Interop.dll");
+            File.Exists(marker).Should().BeFalse();
+        }
+
+        [Fact]
+        public void 本体の発行に_32bit用のSQLiteのDLLだけが含まれること()
+        {
+            // csproj を実際に評価し、dotnet publish がコピーするファイルの一覧を読む
+            var project = Path.Combine(ProjectDir, "src", "ICCardManager", "ICCardManager.csproj");
+
+            var result = PowerShellScriptRunner.RunCommand(
+                "& dotnet msbuild " + Q(project) + " -p:Configuration=Release -t:ComputeResolvedFilesToPublishList -getItem:ResolvedFileToPublish\n" +
+                "exit $LASTEXITCODE");
+
+            result.ExitCode.Should().Be(0, result.StdOut + result.StdErr);
+            using var doc = JsonDocument.Parse(result.StdOut);
+            var files = doc.RootElement.GetProperty("Items").GetProperty("ResolvedFileToPublish").EnumerateArray()
+                .Where(f => f.GetProperty("Identity").GetString()!.EndsWith("SQLite.Interop.dll", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            files.Should().ContainSingle("本体は 32bit で動くので x64 用は要らない");
+            files[0].GetProperty("RelativePath").GetString().Should().Be(@"x86\SQLite.Interop.dll");
+            File.Exists(files[0].GetProperty("FullPath").GetString()).Should().BeTrue();
+        }
+
         [Fact]
         public void 復元はロックファイルどおりに行うこと()
         {
@@ -173,6 +209,8 @@ namespace ICCardManager.Tests.Tools
             File.Copy(Path.Combine(InstallerDir, "build-installer.ps1"), Path.Combine(_tempDir, "installer", "build-installer.ps1"));
             File.Copy(Path.Combine(ProjectDir, "tools", "checksums.ps1"), Path.Combine(_tempDir, "tools", "checksums.ps1"));
             File.WriteAllText(Path.Combine(_tempDir, "publish", "ICCardManager.exe"), "exe");
+            Directory.CreateDirectory(Path.GetDirectoryName(SqliteInteropPath)!);
+            File.WriteAllText(SqliteInteropPath, "dll");
             File.WriteAllText(
                 Path.Combine(manualDir, "convert-to-docx.ps1"),
                 "param([switch]$NoMermaid, [switch]$Force, [string]$Version)\nexit " + (failing == "convert-to-docx.ps1" ? 1 : 0) + "\n");

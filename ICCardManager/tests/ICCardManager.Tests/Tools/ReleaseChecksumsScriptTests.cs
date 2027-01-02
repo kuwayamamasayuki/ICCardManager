@@ -223,6 +223,32 @@ namespace ICCardManager.Tests.Tools
         }
 
         [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void release_yml_ZIPにSQLiteのDLLが無ければ止まる(bool hasInterop)
+        {
+            // Issue #2530: 発行した中に DLL が無いまま圧縮され、展開してもデータベースを開けない ZIP を配布していた
+            var workDir = Path.Combine(_tempDir, "zip");
+            Directory.CreateDirectory(Path.Combine(workDir, "publish", "x86"));
+            File.WriteAllText(Path.Combine(workDir, "publish", "ICCardManager.exe"), "exe");
+            File.WriteAllText(Path.Combine(workDir, "publish", "x86", hasInterop ? "SQLite.Interop.dll" : "other.dll"), "dll");
+
+            var result = PowerShellScriptRunner.RunCommand(
+                "$ErrorActionPreference = 'Stop'\n" +
+                "$ProgressPreference = 'SilentlyContinue'\n" +
+                "Set-Location -LiteralPath " + Q(workDir) + "\n" +
+                "$env:REF_NAME = 'v9.8.7'\n" +
+                ReleaseStepRun("Create ZIP"));
+
+            (result.ExitCode == 0).Should().Be(hasInterop, result.StdErr);
+            File.Exists(Path.Combine(workDir, "ICCardManager-v9.8.7.zip")).Should().BeTrue("ZIP の中身を確かめる");
+            if (!hasInterop)
+            {
+                result.StdErr.Should().Contain("SQLite.Interop.dll");
+            }
+        }
+
+        [Theory]
         [InlineData("trial", "9.8.7", "9.8.7")]            // 試走は csproj の版
         [InlineData("v9.8.7", "9.8.7", "9.8.7")]
         [InlineData("v9.8.7-rc1", "9.8.7", "9.8.7-rc1")]   // プレリリースのタグ
