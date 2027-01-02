@@ -657,13 +657,9 @@ public partial class SystemManageViewModel : ViewModelBase
                 // リストア前に現在のDBをバックアップ
                 // Issue #1361: UI スレッドから sync 呼び出しは LeaseConnection の UI スレッドガード (#1281) に抵触するため、
                 // Task.Run で委譲する CreateBackupAsync を使用する
-                var preRestoreBackup = await ResolvePreRestoreBackupAsync();
-                var backupSuccess = await _backupService.CreateBackupAsync(preRestoreBackup.FilePath);
-                if (backupSuccess)
-                {
-                    fallbackNotice = preRestoreBackup.FallbackNotice;
-                }
-                else
+                bool backupSuccess;
+                (backupSuccess, fallbackNotice) = await CreatePreRestoreBackupAsync();
+                if (!backupSuccess)
                 {
                     // バックアップ失敗時はユーザーに確認
                     //
@@ -843,16 +839,17 @@ public partial class SystemManageViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// リストア前バックアップの保存パスと、設定とは別の場所へ退避するときの案内を決める
+    /// リストア前バックアップを作る。設定した保存先に保存できなければ、既定の場所へ退避する
     /// </summary>
     /// <remarks>
-    /// Issue #2531: 保存先の解決は自動バックアップと同じ <see cref="BackupService.ResolveBackupFolderDetailAsync"/> に寄せ、
-    /// 設定したフォルダーに届かなければ既定の場所へ退避する。以前はここで独自にフォルダーを作ろうとして例外になり、
-    /// 共有フォルダーを失った復旧の場面でリストアそのものが中止されていた。フォルダーの作成は <c>CreateBackup</c> が行う。
+    /// Issue #2531: 保存先の解決は自動バックアップと同じ <see cref="BackupService.ResolveBackupFolderDetailAsync"/> に寄せる。
+    /// 以前はここで独自にフォルダーを作ろうとして例外になり、共有フォルダーを失った復旧の場面でリストアそのものが中止されていた。
+    /// 解決の検査は小さなファイルを書けるかまでしか見ないので、実際の保存に失敗したとき（空きが足りない・直後に切断された等）も既定の場所で試し直す。
     /// </remarks>
-    /// <returns>保存パスと案内（退避しないときは空文字）</returns>
-    private async Task<(string FilePath, string FallbackNotice)> ResolvePreRestoreBackupAsync()
+    /// <returns>保存できたか（<c>false</c> はどこにも保存できなかった）と、退避したときの案内（退避していなければ空文字）</returns>
+    private async Task<(bool Saved, string FallbackNotice)> CreatePreRestoreBackupAsync()
     {
+        var defaultFolder = PathValidator.GetDefaultBackupPath();
         string folder;
         string? fallbackCause;
         try
@@ -867,23 +864,34 @@ public partial class SystemManageViewModel : ViewModelBase
         {
             // データベースの一部が壊れて設定だけを読めないことがある。台帳の写しは作れることがあるので、退避をあきらめない
             ErrorDialogHelper.LogException(ex, "リストア前バックアップの保存先の決定");
-            folder = PathValidator.GetDefaultBackupPath();
+            folder = defaultFolder;
             fallbackCause = "バックアップ先の設定を読めなかったため";
         }
 
-        // Issue #1813: 書式・カルチャは自動バックアップ（BackupService）と揃える。
-        // 保持件数の間引きが ResolveBackupTimestamp でこの名前を解析するため。
-        var filePath = Path.Combine(
-            folder,
-            $"backup_pre_restore_{DateTime.Now.ToString(BackupService.BackupTimestampFormat, CultureInfo.InvariantCulture)}.db");
+        var filePath = BuildPreRestoreBackupPath(folder);
+        var saved = await _backupService.CreateBackupAsync(filePath);
+        if (!saved && fallbackCause == null && !string.Equals(folder, defaultFolder, StringComparison.OrdinalIgnoreCase))
+        {
+            fallbackCause = $"設定したバックアップ先『{AppDataPaths.ToDisplayPath(folder)}』に保存できなかったため";
+            filePath = BuildPreRestoreBackupPath(defaultFolder);
+            saved = await _backupService.CreateBackupAsync(filePath);
+        }
 
-        var fallbackNotice = fallbackCause == null
-            ? string.Empty
-            : $"※{fallbackCause}、復元前のデータは『{AppDataPaths.ToDisplayPath(filePath)}』に保存しました。" +
-              "設定画面（F5）でバックアップ先を確認してください。";
+        var fallbackNotice = saved && fallbackCause != null
+            ? $"※{fallbackCause}、復元前のデータは『{AppDataPaths.ToDisplayPath(filePath)}』に保存しました。" +
+              "設定画面（F5）でバックアップ先を確認してください。"
+            : string.Empty;
 
-        return (filePath, fallbackNotice);
+        return (saved, fallbackNotice);
     }
+
+    /// <remarks>
+    /// Issue #1813: 書式・カルチャは自動バックアップ（BackupService）と揃える。
+    /// 保持件数の間引きが ResolveBackupTimestamp でこの名前を解析するため。
+    /// </remarks>
+    private static string BuildPreRestoreBackupPath(string folder) => Path.Combine(
+        folder,
+        $"backup_pre_restore_{DateTime.Now.ToString(BackupService.BackupTimestampFormat, CultureInfo.InvariantCulture)}.db");
 
     /// <summary>
     /// ステータスメッセージを設定

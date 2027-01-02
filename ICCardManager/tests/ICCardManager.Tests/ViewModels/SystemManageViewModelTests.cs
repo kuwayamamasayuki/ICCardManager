@@ -1709,6 +1709,27 @@ public class SystemManageViewModelTests : IDisposable
     }
 
     [Fact]
+    public async Task RestoreFromFileCoreAsync_設定した場所への保存に失敗したら既定の場所で試し直すこと()
+    {
+        // Arrange: 保存先の検査は通るが、空きが足りない・直後に切断された等で保存に失敗する
+        const string sourcePath = "/external/configured_folder_full.db";
+        SetupSuccessfulRestore(sourcePath);
+        var attempted = new List<string>();
+        _backupServiceMock.Setup(s => s.CreateBackupAsync(It.IsAny<string>()))
+            .Callback((string path) => attempted.Add(path))
+            .ReturnsAsync((string path) => System.IO.Path.GetDirectoryName(path) == PathValidator.GetDefaultBackupPath());
+
+        // Act
+        await _viewModel.RestoreFromFileCoreAsync(sourcePath);
+
+        // Assert
+        attempted.Select(System.IO.Path.GetDirectoryName).Should().Equal(TempBackupFolder, PathValidator.GetDefaultBackupPath());
+        _dialogServiceMock.Verify(d => d.ShowWarningConfirmation(It.IsAny<string>(), "警告"), Times.Never);
+        _navigationServiceMock.Verify(n => n.ShowInformation(
+            It.Is<string>(m => m.Contains(TempBackupFolder) && m.Contains(attempted[1])), "リストア完了"), Times.Once);
+    }
+
+    [Fact]
     public async Task RestoreFromFileCoreAsync_既定の場所にも保存できずに続けたときは保存したと知らせないこと()
     {
         // Arrange
