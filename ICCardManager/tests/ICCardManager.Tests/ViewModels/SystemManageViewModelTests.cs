@@ -1641,24 +1641,71 @@ public class SystemManageViewModelTests : IDisposable
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task RestoreFromFileCoreAsync_保存先を決められなくても中止せず続けるかを尋ねること(bool continueWithoutBackup)
+    public async Task RestoreFromFileCoreAsync_設定を読めなくても既定の場所へ退避を試し失敗したときだけ続けるかを尋ねること(bool backupSucceeds)
     {
-        // Arrange: 設定を読めない（データベースが壊れている等）
+        // Arrange: データベースの一部が壊れて設定だけを読めない等。台帳の写しは作れることがある
         const string sourcePath = "/external/folder_unresolved.db";
         SetupSuccessfulRestore(sourcePath);
         _backupServiceMock.Setup(s => s.ResolveBackupFolderDetailAsync())
             .ThrowsAsync(new System.IO.IOException("disk I/O error"));
-        _dialogServiceMock.Setup(d => d.ShowWarningConfirmation(It.IsAny<string>(), "警告")).Returns(continueWithoutBackup);
+        var attempted = new List<string>();
+        _backupServiceMock.Setup(s => s.CreateBackupAsync(It.IsAny<string>()))
+            .Callback((string path) => attempted.Add(path))
+            .ReturnsAsync(backupSucceeds);
+        _dialogServiceMock.Setup(d => d.ShowWarningConfirmation(It.IsAny<string>(), "警告")).Returns(false);
 
         // Act
         await _viewModel.RestoreFromFileCoreAsync(sourcePath);
 
         // Assert
-        _dialogServiceMock.Verify(d => d.ShowWarningConfirmation(It.IsAny<string>(), "警告"), Times.Once);
-        _backupServiceMock.Verify(s => s.CreateBackupAsync(It.IsAny<string>()), Times.Never);
+        attempted.Should().ContainSingle();
+        System.IO.Path.GetDirectoryName(attempted[0]).Should().Be(PathValidator.GetDefaultBackupPath());
+        _dialogServiceMock.Verify(d => d.ShowWarningConfirmation(It.IsAny<string>(), "警告"), backupSucceeds ? Times.Never() : Times.Once());
         _backupServiceMock.Verify(s => s.RestoreFromPreparedSourceAsync(It.IsAny<RestoreSourceValidationResult>()),
-            continueWithoutBackup ? Times.Once() : Times.Never());
-        _viewModel.StatusMessage.Should().Be(continueWithoutBackup ? RestoreCompletedStatus : "リストアをキャンセルしました");
+            backupSucceeds ? Times.Once() : Times.Never());
+        _navigationServiceMock.Verify(n => n.ShowInformation(
+            It.Is<string>(m => m.Contains("設定を読めなかった") && m.Contains(attempted[0])), "リストア完了"),
+            backupSucceeds ? Times.Once() : Times.Never());
+    }
+
+    [Fact]
+    public async Task RestoreFromFileCoreAsync_退避した後にリストアが失敗したときも保存した場所を知らせること()
+    {
+        // Arrange
+        const string sourcePath = "/external/fallback_then_failed.db";
+        SetupSuccessfulRestore(sourcePath);
+        SetupBackupFolderFallback();
+        _backupServiceMock.Setup(s => s.RestoreFromPreparedSourceAsync(It.IsAny<RestoreSourceValidationResult>())).ReturnsAsync(false);
+
+        // Act
+        await _viewModel.RestoreFromFileCoreAsync(sourcePath);
+
+        // Assert
+        _viewModel.IsStatusError.Should().BeTrue();
+        _viewModel.StatusMessage.Should().StartWith(SystemManageViewModel.BuildRestoreFailedMessage(isSharedMode: false))
+            .And.Contain(FallbackBackupFolder);
+    }
+
+    [Fact]
+    public async Task RestoreAsync_一覧から選んだリストアでも退避した場所を知らせること()
+    {
+        // Arrange
+        const string sourcePath = "/backups/backup_20270102_090000.db";
+        SetupSuccessfulRestore(sourcePath);
+        SetupBackupFolderFallback();
+        _viewModel.SelectedBackup = new BackupFileInfo
+        {
+            FileName = "backup_20270102_090000.db",
+            FilePath = sourcePath,
+            CreatedAt = new DateTime(2027, 1, 2, 9, 0, 0),
+        };
+
+        // Act
+        await _viewModel.RestoreAsync();
+
+        // Assert
+        _navigationServiceMock.Verify(n => n.ShowInformation(
+            It.Is<string>(m => m.Contains(FallbackBackupFolder)), "リストア完了"), Times.Once);
     }
 
     [Fact]
@@ -1680,7 +1727,7 @@ public class SystemManageViewModelTests : IDisposable
     }
 
     [Fact]
-    public async Task RestoreAsync_操作ログに記録できなかったときも退避した場所を知らせること()
+    public async Task RestoreFromFileCoreAsync_操作ログに記録できなかったときも退避した場所を知らせること()
     {
         // Arrange: 完了ダイアログが警告に切り替わる経路
         const string sourcePath = "/backups/fallback_audit_failed.db";
