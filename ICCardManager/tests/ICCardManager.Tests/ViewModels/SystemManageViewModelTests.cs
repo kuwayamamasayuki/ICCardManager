@@ -60,6 +60,10 @@ public class SystemManageViewModelTests : IDisposable
         _backupServiceMock
             .Setup(s => s.PrepareRestoreSourceAsync(It.IsAny<string>()))
             .ReturnsAsync((string path) => PreparedFor(path));
+        // Issue #2531: リストア前バックアップの保存先。既定は「設定したフォルダーが使える」
+        _backupServiceMock
+            .Setup(s => s.ResolveBackupFolderDetailAsync())
+            .ReturnsAsync(new BackupFolderResolution { EffectiveFolderPath = TempBackupFolder, ConfiguredFolderPath = TempBackupFolder });
         _navigationServiceMock = new Mock<INavigationService>();
 
         // OperationLogger (Issue #1302): 実DB + 実Context でログ書き込みを副作用として許容
@@ -1080,8 +1084,6 @@ public class SystemManageViewModelTests : IDisposable
             FilePath = backupPath,
             CreatedAt = DateTime.Now
         };
-        // GetPreRestoreBackupPathAsync が GetAppSettingsAsync を呼ぶ。未設定のままだと
-        // null 参照で catch に落ち、検証したい続行確認へ到達しない
         System.IO.Directory.CreateDirectory(TempBackupFolder);
         _settingsRepositoryMock.Setup(r => r.GetAppSettingsAsync())
             .ReturnsAsync(new AppSettings { BackupPath = TempBackupFolder });
@@ -1592,6 +1594,107 @@ public class SystemManageViewModelTests : IDisposable
         notice.Should().Contain("リストアをやり直さないでください", "どうすれば: 再実行は台帳 DB を上書きし得る");
         notice.Should().MatchRegex("してください。$", "行動指示で終わるべき");
         notice.Should().NotContain("再度", "リストアの再実行を促す語を含めない");
+    }
+
+    #endregion
+
+    #region バックアップ先に届かないときのリストア（Issue #2531）
+
+    private const string UnreachableBackupFolder = @"\\server\share\backup";
+
+    private static readonly string FallbackBackupFolder = System.IO.Path.Combine(TempBackupFolder, "default");
+
+    private void SetupBackupFolderFallback() =>
+        _backupServiceMock.Setup(s => s.ResolveBackupFolderDetailAsync())
+            .ReturnsAsync(new BackupFolderResolution
+            {
+                EffectiveFolderPath = FallbackBackupFolder,
+                ConfiguredFolderPath = UnreachableBackupFolder,
+                FallbackReason = "共有フォルダーに接続できません。",
+            });
+
+    [Fact]
+    public async Task RestoreFromFileCoreAsync_バックアップ先に届かなければ既定の場所へ退避してリストアし保存した場所を知らせること()
+    {
+        // Arrange
+        const string sourcePath = "/external/unreachable_folder.db";
+        SetupSuccessfulRestore(sourcePath);
+        SetupBackupFolderFallback();
+        string? preRestoreBackupPath = null;
+        _backupServiceMock.Setup(s => s.CreateBackupAsync(It.IsAny<string>()))
+            .Callback((string path) => preRestoreBackupPath = path)
+            .ReturnsAsync(true);
+
+        // Act
+        await _viewModel.RestoreFromFileCoreAsync(sourcePath);
+
+        // Assert
+        System.IO.Path.GetDirectoryName(preRestoreBackupPath).Should().Be(FallbackBackupFolder);
+        System.IO.Path.GetFileName(preRestoreBackupPath).Should().MatchRegex(@"^backup_pre_restore_\d{8}_\d{6}\.db$");
+        _viewModel.StatusMessage.Should().Be(RestoreCompletedStatus);
+        _dialogServiceMock.Verify(d => d.ShowWarningConfirmation(It.IsAny<string>(), "警告"), Times.Never,
+            "既定の場所に保存できたので、バックアップなしで続けるかは尋ねない");
+        _navigationServiceMock.Verify(n => n.ShowInformation(
+            It.Is<string>(m => m.Contains(UnreachableBackupFolder) && m.Contains(preRestoreBackupPath!)), "リストア完了"), Times.Once);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RestoreFromFileCoreAsync_保存先を決められなくても中止せず続けるかを尋ねること(bool continueWithoutBackup)
+    {
+        // Arrange: 設定を読めない（データベースが壊れている等）
+        const string sourcePath = "/external/folder_unresolved.db";
+        SetupSuccessfulRestore(sourcePath);
+        _backupServiceMock.Setup(s => s.ResolveBackupFolderDetailAsync())
+            .ThrowsAsync(new System.IO.IOException("disk I/O error"));
+        _dialogServiceMock.Setup(d => d.ShowWarningConfirmation(It.IsAny<string>(), "警告")).Returns(continueWithoutBackup);
+
+        // Act
+        await _viewModel.RestoreFromFileCoreAsync(sourcePath);
+
+        // Assert
+        _dialogServiceMock.Verify(d => d.ShowWarningConfirmation(It.IsAny<string>(), "警告"), Times.Once);
+        _backupServiceMock.Verify(s => s.CreateBackupAsync(It.IsAny<string>()), Times.Never);
+        _backupServiceMock.Verify(s => s.RestoreFromPreparedSourceAsync(It.IsAny<RestoreSourceValidationResult>()),
+            continueWithoutBackup ? Times.Once() : Times.Never());
+        _viewModel.StatusMessage.Should().Be(continueWithoutBackup ? RestoreCompletedStatus : "リストアをキャンセルしました");
+    }
+
+    [Fact]
+    public async Task RestoreFromFileCoreAsync_既定の場所にも保存できずに続けたときは保存したと知らせないこと()
+    {
+        // Arrange
+        const string sourcePath = "/external/fallback_failed.db";
+        SetupSuccessfulRestore(sourcePath);
+        SetupBackupFolderFallback();
+        _backupServiceMock.Setup(s => s.CreateBackupAsync(It.IsAny<string>())).ReturnsAsync(false);
+        _dialogServiceMock.Setup(d => d.ShowWarningConfirmation(It.IsAny<string>(), "警告")).Returns(true);
+
+        // Act
+        await _viewModel.RestoreFromFileCoreAsync(sourcePath);
+
+        // Assert
+        _navigationServiceMock.Verify(n => n.ShowInformation(
+            It.Is<string>(m => m.StartsWith("リストアが完了しました。") && !m.Contains(FallbackBackupFolder)), "リストア完了"), Times.Once);
+    }
+
+    [Fact]
+    public async Task RestoreAsync_操作ログに記録できなかったときも退避した場所を知らせること()
+    {
+        // Arrange: 完了ダイアログが警告に切り替わる経路
+        const string sourcePath = "/backups/fallback_audit_failed.db";
+        var viewModel = CreateViewModelWithFailingAuditLog();
+        SetupSuccessfulRestore(sourcePath);
+        SetupBackupFolderFallback();
+
+        // Act
+        await viewModel.RestoreFromFileCoreAsync(sourcePath);
+
+        // Assert
+        _navigationServiceMock.Verify(n => n.ShowWarning(
+            It.Is<string>(m => m.Contains(FallbackBackupFolder) && m.Contains(SystemManageViewModel.RestoreAuditLogFailureNotice.Trim())),
+            "リストア完了（操作ログ記録の失敗あり）"), Times.Once);
     }
 
     #endregion
