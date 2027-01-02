@@ -228,15 +228,6 @@ if (Test-Path $TemplatesSource) {
     Write-Host "  テンプレートファイル: $TemplateCount 個コピー" -ForegroundColor Green
 }
 
-# SQLite.Interop.dll のコピー（x86ネイティブDLL）
-$SqliteInteropSource = Join-Path $SrcDir "bin\Release\net48\x86"
-$SqliteInteropDest = Join-Path $PublishDir "x86"
-if (Test-Path $SqliteInteropSource) {
-    if (-not (Test-Path $SqliteInteropDest)) { New-Item -ItemType Directory -Path $SqliteInteropDest -Force | Out-Null }
-    Copy-Item -Path "$SqliteInteropSource\*" -Destination $SqliteInteropDest -Force -ErrorAction SilentlyContinue
-    Write-Host "  SQLite.Interop.dll: x86 フォルダにコピー" -ForegroundColor Green
-}
-
 # Step 6: 発行ファイルの確認
 Write-Host ""
 Write-Host "[6/9] 発行ファイルの確認..." -ForegroundColor Yellow
@@ -250,6 +241,15 @@ if (-not (Test-Path $ExePath)) {
 
 $FileInfo = Get-Item $ExePath
 Write-Host "  実行ファイル: $($FileInfo.Name) ($([math]::Round($FileInfo.Length / 1MB, 2)) MB)" -ForegroundColor Green
+
+# SQLite のネイティブ DLL の確認（Issue #2530）。発行に含めるのは ICCardManager.csproj の IncludeSqliteInteropInPublish
+$SqliteInteropPath = Join-Path $PublishDir "x86\SQLite.Interop.dll"
+if (-not (Test-Path -LiteralPath $SqliteInteropPath)) {
+    Write-Host "エラー: $SqliteInteropPath が見つかりません。このまま作ると、インストール先でデータベースを開けません。" -ForegroundColor Red
+    Write-Host "-SkipBuild を付けずに実行して、発行し直してください。" -ForegroundColor Red
+    exit 1
+}
+Write-Host "  SQLite.Interop.dll: x86 フォルダにあります" -ForegroundColor Green
 
 # Resourcesフォルダの確認
 $ResourcesDir = Join-Path $PublishDir "Resources"
