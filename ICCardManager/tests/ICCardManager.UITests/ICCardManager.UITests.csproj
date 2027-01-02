@@ -24,7 +24,7 @@
     <PackageReference Include="Xunit.SkippableFact" Version="1.5.85" />
 
     <!-- テストヘルパー -->
-    <PackageReference Include="FluentAssertions" Version="6.12.2" />
+    <PackageReference Include="FluentAssertions" Version="7.2.2" />
 
     <!-- FlaUI - WPF UIテスト自動化 -->
     <PackageReference Include="FlaUI.Core" Version="5.0.0" />
