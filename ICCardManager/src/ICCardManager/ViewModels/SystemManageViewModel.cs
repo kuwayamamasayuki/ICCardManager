@@ -497,10 +497,10 @@ public partial class SystemManageViewModel : ViewModelBase
             return;
         }
 
-        var outcome = await ExecuteRestoreAsync(targetBackupPath);
+        var (outcome, fallbackNotice) = await ExecuteRestoreAsync(targetBackupPath);
 
         // プログレスバーを非表示にしてから再起動を促すダイアログを表示
-        NotifyRestoreCompleted(outcome);
+        NotifyRestoreCompleted(outcome, fallbackNotice);
     }
 
     private bool CanRestore() => SelectedBackup != null;
@@ -587,10 +587,10 @@ public partial class SystemManageViewModel : ViewModelBase
             return;
         }
 
-        var outcome = await ExecuteRestoreAsync(sourceFilePath);
+        var (outcome, fallbackNotice) = await ExecuteRestoreAsync(sourceFilePath);
 
         // プログレスバーを非表示にしてから再起動を促すダイアログを表示
-        NotifyRestoreCompleted(outcome);
+        NotifyRestoreCompleted(outcome, fallbackNotice);
 
         if (outcome != RestoreOutcome.NotRestored)
         {
@@ -632,8 +632,12 @@ public partial class SystemManageViewModel : ViewModelBase
     /// 1 か所へ寄せる（Issue #1763「同じ判断を配らない」）。
     /// </remarks>
     /// <param name="sourcePath">リストア元のバックアップファイルのパス（呼び出し元で確定済みの値）</param>
-    private async Task<RestoreOutcome> ExecuteRestoreAsync(string sourcePath)
+    /// <returns>
+    /// 結果と、リストア前バックアップを設定とは別の場所へ退避したときの案内（完了ダイアログと失敗時のステータスに添える。退避していなければ空文字）
+    /// </returns>
+    private async Task<(RestoreOutcome Outcome, string FallbackNotice)> ExecuteRestoreAsync(string sourcePath)
     {
+        var fallbackNotice = string.Empty;
         using (BeginBusy("リストア中..."))
         {
             try
@@ -647,16 +651,14 @@ public partial class SystemManageViewModel : ViewModelBase
                 if (!prepared.IsValid)
                 {
                     SetStatus(prepared.UserMessage, true);
-                    return RestoreOutcome.NotRestored;
+                    return (RestoreOutcome.NotRestored, fallbackNotice);
                 }
-
-                // リストア前バックアップの保存先を設定から取得
-                var preRestoreBackupPath = await GetPreRestoreBackupPathAsync();
 
                 // リストア前に現在のDBをバックアップ
                 // Issue #1361: UI スレッドから sync 呼び出しは LeaseConnection の UI スレッドガード (#1281) に抵触するため、
                 // Task.Run で委譲する CreateBackupAsync を使用する
-                var backupSuccess = await _backupService.CreateBackupAsync(preRestoreBackupPath);
+                bool backupSuccess;
+                (backupSuccess, fallbackNotice) = await CreatePreRestoreBackupAsync();
                 if (!backupSuccess)
                 {
                     // バックアップ失敗時はユーザーに確認
@@ -678,7 +680,7 @@ public partial class SystemManageViewModel : ViewModelBase
                     if (!continueWithoutBackup)
                     {
                         SetStatus("リストアをキャンセルしました", false);
-                        return RestoreOutcome.NotRestored;
+                        return (RestoreOutcome.NotRestored, fallbackNotice);
                     }
                 }
 
@@ -689,8 +691,8 @@ public partial class SystemManageViewModel : ViewModelBase
                 var restoreSuccess = await _backupService.RestoreFromPreparedSourceAsync(prepared);
                 if (!restoreSuccess)
                 {
-                    SetStatus(BuildRestoreFailedMessage(_backupService.IsSharedMode), true);
-                    return RestoreOutcome.NotRestored;
+                    SetStatus(BuildRestoreFailedMessage(_backupService.IsSharedMode) + fallbackNotice, true);
+                    return (RestoreOutcome.NotRestored, fallbackNotice);
                 }
 
                 // Issue #1302: 監査ログ記録 (リストア後の新DB上に痕跡を残す)
@@ -698,7 +700,7 @@ public partial class SystemManageViewModel : ViewModelBase
                 if (await TryLogRestoreAsync(sourcePath))
                 {
                     SetStatus("リストアが完了しました。アプリケーションを再起動してください。", false);
-                    return RestoreOutcome.Restored;
+                    return (RestoreOutcome.Restored, fallbackNotice);
                 }
 
                 // リストアは成功しているのでエラー表示（赤）にはしない。やり直さないことだけを添える
@@ -706,14 +708,14 @@ public partial class SystemManageViewModel : ViewModelBase
                     "リストアが完了しました。アプリケーションを再起動してください。" +
                     "（操作ログへの記録には失敗しましたが、リストアはやり直さないでください）",
                     false);
-                return RestoreOutcome.RestoredWithoutAuditLog;
+                return (RestoreOutcome.RestoredWithoutAuditLog, fallbackNotice);
             }
             catch (Exception ex)
             {
                 // 技術的詳細はログへ。UI には 3 要素のユーザー向け文言を表示（Issue #1614）。
                 ErrorDialogHelper.LogException(ex, "リストア");
-                SetStatus(ExceptionMessageFormatter.ToUserMessage(ex, "リストア"), true);
-                return RestoreOutcome.NotRestored;
+                SetStatus(ExceptionMessageFormatter.ToUserMessage(ex, "リストア") + fallbackNotice, true);
+                return (RestoreOutcome.NotRestored, fallbackNotice);
             }
         }
     }
@@ -748,11 +750,12 @@ public partial class SystemManageViewModel : ViewModelBase
     /// エクスポート（Issue #2111。再実行が無害なので通知しない）とは扱いを分け、
     /// インポート（Issue #1741。再実行が二重登録を招くので「再実行しない」と案内する）に揃える。
     /// </remarks>
-    private void NotifyRestoreCompleted(RestoreOutcome outcome)
+    private void NotifyRestoreCompleted(RestoreOutcome outcome, string fallbackNotice)
     {
-        const string completionMessage =
+        var completionMessage =
             "リストアが完了しました。\n\n" +
-            "変更を反映するには、アプリケーションを再起動してください。";
+            "変更を反映するには、アプリケーションを再起動してください。" +
+            (fallbackNotice.Length > 0 ? "\n\n" + fallbackNotice : string.Empty);
 
         switch (outcome)
         {
@@ -836,28 +839,59 @@ public partial class SystemManageViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// リストア前バックアップの保存パスを取得
-    /// 設定で指定されたバックアップフォルダを使用し、未設定の場合はデフォルトパスを使用
+    /// リストア前バックアップを作る。設定した保存先に保存できなければ、既定の場所へ退避する
     /// </summary>
-    private async Task<string> GetPreRestoreBackupPathAsync()
+    /// <remarks>
+    /// Issue #2531: 保存先の解決は自動バックアップと同じ <see cref="BackupService.ResolveBackupFolderDetailAsync"/> に寄せる。
+    /// 以前はここで独自にフォルダーを作ろうとして例外になり、共有フォルダーを失った復旧の場面でリストアそのものが中止されていた。
+    /// 解決の検査は小さなファイルを書けるかまでしか見ないので、実際の保存に失敗したとき（空きが足りない・直後に切断された等）も既定の場所で試し直す。
+    /// </remarks>
+    /// <returns>保存できたか（<c>false</c> はどこにも保存できなかった）と、退避したときの案内（退避していなければ空文字）</returns>
+    private async Task<(bool Saved, string FallbackNotice)> CreatePreRestoreBackupAsync()
     {
-        var settings = await _settingsRepository.GetAppSettingsAsync();
-        var backupFolder = !string.IsNullOrEmpty(settings.BackupPath)
-            ? settings.BackupPath
-            : PathValidator.GetDefaultBackupPath();
-
-        // バックアップフォルダが存在しない場合は作成
-        if (!Directory.Exists(backupFolder))
+        var defaultFolder = PathValidator.GetDefaultBackupPath();
+        string folder;
+        string? fallbackCause;
+        try
         {
-            Directory.CreateDirectory(backupFolder);
+            var resolution = await _backupService.ResolveBackupFolderDetailAsync();
+            folder = resolution.EffectiveFolderPath;
+            fallbackCause = resolution.IsFallback
+                ? $"設定したバックアップ先『{AppDataPaths.ToDisplayPath(resolution.ConfiguredFolderPath)}』を使用できないため"
+                : null;
+        }
+        catch (Exception ex)
+        {
+            // データベースの一部が壊れて設定だけを読めないことがある。台帳の写しは作れることがあるので、退避をあきらめない
+            ErrorDialogHelper.LogException(ex, "リストア前バックアップの保存先の決定");
+            folder = defaultFolder;
+            fallbackCause = "バックアップ先の設定を読めなかったため";
         }
 
-        // Issue #1813: 書式・カルチャは自動バックアップ（BackupService）と揃える。
-        // 保持件数の間引きが ResolveBackupTimestamp でこの名前を解析するため。
-        return Path.Combine(
-            backupFolder,
-            $"backup_pre_restore_{DateTime.Now.ToString(BackupService.BackupTimestampFormat, CultureInfo.InvariantCulture)}.db");
+        var filePath = BuildPreRestoreBackupPath(folder);
+        var saved = await _backupService.CreateBackupAsync(filePath);
+        if (!saved && fallbackCause == null && !string.Equals(folder, defaultFolder, StringComparison.OrdinalIgnoreCase))
+        {
+            fallbackCause = $"設定したバックアップ先『{AppDataPaths.ToDisplayPath(folder)}』に保存できなかったため";
+            filePath = BuildPreRestoreBackupPath(defaultFolder);
+            saved = await _backupService.CreateBackupAsync(filePath);
+        }
+
+        var fallbackNotice = saved && fallbackCause != null
+            ? $"※{fallbackCause}、復元前のデータは『{AppDataPaths.ToDisplayPath(filePath)}』に保存しました。" +
+              "設定画面（F5）でバックアップ先を確認してください。"
+            : string.Empty;
+
+        return (saved, fallbackNotice);
     }
+
+    /// <remarks>
+    /// Issue #1813: 書式・カルチャは自動バックアップ（BackupService）と揃える。
+    /// 保持件数の間引きが ResolveBackupTimestamp でこの名前を解析するため。
+    /// </remarks>
+    private static string BuildPreRestoreBackupPath(string folder) => Path.Combine(
+        folder,
+        $"backup_pre_restore_{DateTime.Now.ToString(BackupService.BackupTimestampFormat, CultureInfo.InvariantCulture)}.db");
 
     /// <summary>
     /// ステータスメッセージを設定
